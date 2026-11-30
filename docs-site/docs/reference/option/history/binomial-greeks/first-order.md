@@ -15,8 +15,8 @@ const cfg = {
   print: ["date", "delta", "theta", "vega"],
   returns: "GreeksFirstOrderTick",
   sample: [
-    {"ask":2.78,"bid":2.75,"delta":0.4734,"epsilon":-1.2164,"implied_vol":0.3222,"iv_error":0.0002,"lambda":38.0245,"rho":1.1844,"theta":-0.3754,"timestamp":"2024-11-04T10:30:00.000","underlying_price":221.73,"underlying_timestamp":"2024-11-04T10:30:00.000","vega":9.5006},
-    {"ask":2.53,"bid":2.51,"delta":0.4586,"epsilon":-1.1656,"implied_vol":0.3103,"iv_error":0.0001,"lambda":40.3071,"rho":1.1367,"theta":-0.3618,"timestamp":"2024-11-04T11:30:00.000","underlying_price":221.49,"underlying_timestamp":"2024-11-04T11:30:00.000","vega":9.4137},
+    {"ask":2.78,"bid":2.75,"delta":0.4734,"epsilon":-1.2164,"implied_vol":0.3222,"implied_vol_source":"own_quote","iv_error":0.0002,"lambda":38.0245,"rho":1.1844,"theta":-0.3754,"timestamp":"2024-11-04T10:30:00.000","underlying_price":221.73,"underlying_timestamp":"2024-11-04T10:30:00.000","vega":9.5006},
+    {"ask":2.53,"bid":2.51,"delta":0.4586,"epsilon":-1.1656,"implied_vol":0.3103,"implied_vol_source":"own_quote","iv_error":0.0001,"lambda":40.3071,"rho":1.1367,"theta":-0.3618,"timestamp":"2024-11-04T11:30:00.000","underlying_price":221.49,"underlying_timestamp":"2024-11-04T11:30:00.000","vega":9.4137},
   ],
 }
 </script>
@@ -40,7 +40,7 @@ Fetch first-order binomial Greeks history (intraday, sampled by interval).
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `symbol` | string | yes | - | Ticker symbol (e.g. AAPL) |
-| `expiration` | date | yes | - | Expiration date YYYYMMDD |
+| `expiration` | date | yes | - | Expiration date YYYYMMDD. Pass `*` to select all expirations for the underlying (chain-wide; query one date at a time, with an `interval` of `1m` or more, since `tick` and sub-minute intervals are rejected). |
 | `strike` | string | no | `*` | Strike price in dollars as a string (e.g. 500 or 17.5). Use `*` for wildcard selection. |
 | `right` | string | no | `both` | Option side. Use `both` or `*` (alias) for calls and puts. Accepted values: `call`, `put`, `both`, `*`. |
 | `date` | date | no | - | Single date YYYYMMDD. Supply this for a single-day pull, or supply `start_date`/`end_date` for a range. When present, `date` takes precedence over the range. |

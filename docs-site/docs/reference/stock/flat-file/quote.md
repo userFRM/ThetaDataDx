@@ -14,6 +14,11 @@ const cfg = {
   optional: [],
   print: ["interval_ms_of_day", "bid", "ask"],
   returns: "IntervalQuoteTick",
+  sample: [
+    {"ask":"303.66","ask_condition":0,"ask_exchange":1,"ask_size":100,"bid":"303.64","bid_condition":0,"bid_exchange":7,"bid_size":200,"date":20260803,"interval_ms_of_day":34260000,"quote_ms_of_day":34259871,"root":"AAPL"},
+    {"ask":"303.73","ask_condition":0,"ask_exchange":7,"ask_size":300,"bid":"303.71","bid_condition":0,"bid_exchange":1,"bid_size":100,"date":20260803,"interval_ms_of_day":34320000,"quote_ms_of_day":34319990,"root":"AAPL"},
+    {"ask":"303.6","ask_condition":0,"ask_exchange":73,"ask_size":100,"bid":"303.58","bid_condition":0,"bid_exchange":7,"bid_size":400,"date":20260803,"interval_ms_of_day":34380000,"quote_ms_of_day":34379402,"root":"AAPL"},
+  ],
 }
 </script>
 

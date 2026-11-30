@@ -14,6 +14,10 @@ const cfg = {
   optional: [],
   print: ["ms_of_day", "price", "bid", "ask"],
   returns: "TradeQuoteTick",
+  sample: [
+    {"ask":"130.4000","ask_condition":0,"ask_exchange":7,"ask_size":1,"bid":"130.2600","bid_condition":0,"bid_exchange":7,"bid_size":4,"condition":115,"condition_flags":0,"date":20260803,"exchange":60,"ext_condition1":32,"ext_condition2":255,"ext_condition3":255,"ext_condition4":115,"ms_of_day":34200002,"ms_of_day2":34200001,"price":"130.3300","price_flags":0,"records_back":0,"root":"AAPL","sequence":562,"size":1,"volume_type":0},
+    {"ask":"130.4000","ask_condition":0,"ask_exchange":7,"ask_size":1,"bid":"130.2600","bid_condition":0,"bid_exchange":7,"bid_size":4,"condition":115,"condition_flags":0,"date":20260803,"exchange":60,"ext_condition1":32,"ext_condition2":255,"ext_condition3":255,"ext_condition4":115,"ms_of_day":34200003,"ms_of_day2":34200002,"price":"130.3300","price_flags":0,"records_back":0,"root":"AAPL","sequence":563,"size":24,"volume_type":0},
+  ],
 }
 </script>
 

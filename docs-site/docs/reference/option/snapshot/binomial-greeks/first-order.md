@@ -15,7 +15,7 @@ const cfg = {
   print: ["date", "delta", "theta", "vega"],
   returns: "GreeksFirstOrderTick",
   sample: [
-    {"ask":23.55,"bid":22.8,"delta":0.5744,"epsilon":-63.6614,"implied_vol":0.2672,"iv_error":0.0,"lambda":8.2212,"rho":55.9169,"theta":-0.099,"timestamp":"2026-09-15T15:59:59.924","underlying_price":331.6,"underlying_timestamp":"2026-09-15T16:19:35.981","vega":75.1484},
+    {"ask":23.55,"bid":22.8,"delta":0.5744,"epsilon":-63.6614,"implied_vol":0.2672,"implied_vol_source":"own_quote","iv_error":0.0,"lambda":8.2212,"rho":55.9169,"theta":-0.099,"timestamp":"2026-09-15T15:59:59.924","underlying_price":331.6,"underlying_timestamp":"2026-09-15T16:19:35.981","vega":75.1484},
   ],
 }
 </script>

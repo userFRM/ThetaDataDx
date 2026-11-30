@@ -124,13 +124,16 @@ fn docs_param_type(param_type: &str) -> &'static str {
 const EXPIRATION_WILDCARD_NOTE: &str =
     "Pass `*` to select all expirations for the underlying (chain-wide; query one date at a time).";
 
+/// The note on the endpoints upstream binds to `expiration_interval_star`.
+const EXPIRATION_WILDCARD_MINUTE_INTERVAL_NOTE: &str = "Pass `*` to select all expirations for the underlying (chain-wide; query one date at a time, with an `interval` of `1m` or more, since `tick` and sub-minute intervals are rejected).";
+
 /// Build the parameters-table Description cell for one parameter row, folding
 /// newlines to spaces. The `expiration` row also carries the chain-wide
 /// wildcard note when this endpoint supports it; endpoints upstream binds to
 /// `expiration_no_star` reject `*`, so they render the plain description.
-fn param_description_cell(param: &GeneratedParam, supports_expiration_wildcard: bool) -> String {
+fn param_description_cell(param: &GeneratedParam, wildcard_note: Option<&str>) -> String {
     let base = param.description.replace('\n', " ");
-    if param.name == "expiration" && supports_expiration_wildcard {
+    if let (true, Some(note)) = (param.name == "expiration", wildcard_note) {
         // Join the note to the base with a sentence break unless the base
         // already ends in terminal punctuation, so every endpoint renders a
         // clean `… YYYYMMDD. Pass \`*\` …` instead of a run-on space.
@@ -140,7 +143,7 @@ fn param_description_cell(param: &GeneratedParam, supports_expiration_wildcard: 
         } else {
             ". "
         };
-        format!("{trimmed}{sep}{EXPIRATION_WILDCARD_NOTE}")
+        format!("{trimmed}{sep}{note}")
     } else {
         base
     }
@@ -150,8 +153,16 @@ fn render_params_section(endpoint: &GeneratedEndpoint) -> String {
     // Single source of truth for `expiration=*` support: the same pinned
     // upstream snapshot the mode taxonomy reads, so the rendered note and the
     // emitted wildcard test modes can never disagree.
-    let supports_expiration_wildcard =
-        super::super::modes::endpoint_supports_expiration_wildcard(endpoint.name);
+    let wildcard_note =
+        if !super::super::modes::endpoint_supports_expiration_wildcard(endpoint.name) {
+            None
+        } else if super::super::modes::endpoint_expiration_wildcard_needs_minute_interval(
+            endpoint.name,
+        ) {
+            Some(EXPIRATION_WILDCARD_MINUTE_INTERVAL_NOTE)
+        } else {
+            Some(EXPIRATION_WILDCARD_NOTE)
+        };
 
     let mut out = String::from("## Parameters\n\n");
     out.push_str("| Name | Type | Required | Default | Description |\n|---|---|---|---|---|\n");
@@ -171,7 +182,7 @@ fn render_params_section(endpoint: &GeneratedEndpoint) -> String {
             docs_param_type(param.param_type),
             required,
             default,
-            param_description_cell(param, supports_expiration_wildcard),
+            param_description_cell(param, wildcard_note),
         );
     }
     out.push_str(

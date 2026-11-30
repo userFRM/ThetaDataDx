@@ -15,7 +15,7 @@ const cfg = {
   print: ["date", "delta", "gamma", "theta", "implied_volatility"],
   returns: "GreeksAllTick",
   sample: [
-    {"ask":25.25,"bid":24.85,"charm":-0.0019,"color":-0.0125,"d1":0.2989,"d2":0.1542,"delta":0.6176,"dual_delta":-0.5549,"dual_gamma":0.0081,"epsilon":-65.0191,"gamma":0.0078,"implied_vol":0.2588,"iv_error":0.0,"lambda":8.3125,"rho":57.1956,"speed":0.0,"theta":-0.0999,"timestamp":"2026-09-23T14:49:54.953","ultima":-168.5597,"underlying_price":337.13,"underlying_timestamp":"2026-09-23T14:49:55.019","vanna":-0.2278,"vega":71.8804,"vera":-46.388,"veta":114.9621,"vomma":12.8026,"zomma":-0.0287},
+    {"ask":25.25,"bid":24.85,"charm":-0.0019,"color":-0.0125,"d1":0.2989,"d2":0.1542,"delta":0.6176,"dual_delta":-0.5549,"dual_gamma":0.0081,"epsilon":-65.0191,"gamma":0.0078,"implied_vol":0.2588,"implied_vol_source":"own_quote","iv_error":0.0,"lambda":8.3125,"rho":57.1956,"speed":0.0,"theta":-0.0999,"timestamp":"2026-09-23T14:49:54.953","ultima":-168.5597,"underlying_price":337.13,"underlying_timestamp":"2026-09-23T14:49:55.019","vanna":-0.2278,"vega":71.8804,"vera":-46.388,"veta":114.9621,"vomma":12.8026,"zomma":-0.0287},
   ],
 }
 </script>

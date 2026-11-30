@@ -15,7 +15,7 @@ const cfg = {
   print: ["date", "close", "delta", "implied_volatility"],
   returns: "GreeksEodTick",
   sample: [
-    {"ask":12.79,"ask_condition":50,"ask_exchange":6,"ask_size":132,"bid":12.74,"bid_condition":50,"bid_exchange":6,"bid_size":103,"charm":0.1215,"close":12.69,"color":-0.1026,"count":600,"d1":0.2592,"d2":0.2228,"delta":0.6024,"dual_delta":-0.5863,"dual_gamma":0.0161,"epsilon":-30.6642,"gamma":0.0159,"high":13.47,"implied_vol":0.1313,"iv_error":0.0,"lambda":31.3345,"low":10.87,"open":11.67,"rho":29.6853,"speed":-0.0001,"theta":-0.2101,"timestamp":"2025-09-19T16:14:23.379","ultima":-704.8439,"underlying_price":663.7,"underlying_timestamp":"2025-09-19T17:15:35.256","vanna":-0.6559,"vega":70.9117,"vera":-38.7799,"veta":467.9941,"volume":3005,"vomma":31.2052,"zomma":-0.1144},
+    {"ask":12.79,"ask_condition":50,"ask_exchange":6,"ask_size":132,"bid":12.74,"bid_condition":50,"bid_exchange":6,"bid_size":103,"charm":0.1215,"close":12.69,"color":-0.1026,"count":600,"d1":0.2592,"d2":0.2228,"delta":0.6024,"dual_delta":-0.5863,"dual_gamma":0.0161,"epsilon":-30.6642,"gamma":0.0159,"high":13.47,"implied_vol":0.1313,"implied_vol_source":"own_quote","iv_error":0.0,"lambda":31.3345,"low":10.87,"open":11.67,"rho":29.6853,"speed":-0.0001,"theta":-0.2101,"timestamp":"2025-09-19T16:14:23.379","ultima":-704.8439,"underlying_price":663.7,"underlying_timestamp":"2025-09-19T17:15:35.256","vanna":-0.6559,"vega":70.9117,"vera":-38.7799,"veta":467.9941,"volume":3005,"vomma":31.2052,"zomma":-0.1144},
   ],
 }
 </script>

@@ -270,6 +270,18 @@ x-anchors:
       Option expiration date in YYYYMMDD or YYYY-MM-DD format. Pass `*` to select all
       expirations for the underlying (chain-wide; query one date at a time).
 
+  expiration-interval-star-param: &expiration-interval-star-param
+    name: expiration
+    in: query
+    required: true
+    schema:
+      type: string
+      pattern: '^(\d{8}|\d{4}-\d{2}-\d{2}|\*)$'
+    description: >-
+      Option expiration date in YYYYMMDD or YYYY-MM-DD format. Pass `*` to select all
+      expirations for the underlying (chain-wide; query one date at a time, with an
+      `interval` of `1m` or more, since `tick` and sub-minute intervals are rejected).
+
   expiration-no-star-param: &expiration-no-star-param
     name: expiration
     in: query
@@ -2078,7 +2090,7 @@ paths:
       tags: [Option / History]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2381,7 +2393,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2429,7 +2441,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2578,7 +2590,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2626,7 +2638,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2775,7 +2787,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2823,7 +2835,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -2972,7 +2984,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -3020,7 +3032,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param
@@ -3168,7 +3180,7 @@ paths:
       tags: [Option / History Greeks]
       parameters:
         - *symbol-param
-        - *expiration-no-star-param
+        - *expiration-interval-star-param
         - *strike-param
         - *right-param
         - *date-optional-param

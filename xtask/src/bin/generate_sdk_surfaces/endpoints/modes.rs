@@ -127,21 +127,13 @@ fn with_optional_rationale(param_name: &str, literal: &str) -> String {
 /// on the endpoint's `operationId`. Upstream is the sole source of truth for
 /// `x-min-subscription`, so docs-site `<TierBadge>` and this function agree
 /// as long as the snapshot is fresh.
-///
-/// A few endpoints don't have an upstream entry and fall back to a
-/// tiny override table ([`sdk_only_min_tier`]): streaming RPCs (FPSS, not
-/// MDDS) and SDK-private endpoints like `interest_rate_history_eod`.
 fn endpoint_min_tier(name: &str) -> &'static str {
-    if let Some(tier) = sdk_only_min_tier(name) {
-        return tier;
-    }
     let spec = super::super::upstream_openapi::UpstreamOpenApi::load();
     let endpoint = spec.endpoint(name).unwrap_or_else(|| {
         panic!(
             "endpoint '{name}' is missing from the upstream OpenAPI snapshot \
-             at scripts/ci/data/upstream_openapi.yaml; if this is a new endpoint, add \
-             it as an SDK-only override in `sdk_only_min_tier`, or refresh the \
-             snapshot with `python3 scripts/ci/check_tier_badges.py --refresh-snapshot`."
+             at scripts/ci/data/upstream_openapi.yaml; if this is a new endpoint, \
+             refresh the snapshot with `python3 scripts/ci/check_tier_badges.py --refresh-snapshot`."
         )
     });
     match endpoint.min_subscription.as_str() {
@@ -154,18 +146,6 @@ fn endpoint_min_tier(name: &str) -> &'static str {
              Expected one of free/value/standard/professional."
         ),
     }
-}
-
-/// Minimum-tier override for endpoints that aren't in the upstream OpenAPI spec.
-///
-/// Returns `None` for every endpoint that upstream documents — those flow
-/// through [`endpoint_min_tier`]'s snapshot lookup.
-fn sdk_only_min_tier(name: &str) -> Option<&'static str> {
-    Some(match name {
-        // SDK-only endpoint not documented upstream (FRED-backed, thetadatadx-local).
-        "interest_rate_history_eod" => "free",
-        _ => return None,
-    })
 }
 
 /// The value of a method-call parameter at the concrete fixture (no
@@ -253,6 +233,14 @@ pub(super) fn endpoint_supports_expiration_wildcard(name: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether the endpoint takes `expiration=*` only for one day at a time on an
+/// interval of at least `1m` (upstream's `expiration_interval_star`).
+pub(super) fn endpoint_expiration_wildcard_needs_minute_interval(name: &str) -> bool {
+    let spec = super::super::upstream_openapi::UpstreamOpenApi::load();
+    spec.endpoint(name)
+        .is_some_and(|endpoint| endpoint.expiration_wildcard_needs_minute_interval)
+}
+
 /// Names of the baseline mode cells emitted for an endpoint before optional
 /// builder-param expansion.
 pub(super) fn emitted_mode_names(endpoint: &GeneratedEndpoint) -> Vec<&'static str> {
@@ -302,10 +290,24 @@ pub(super) fn test_modes_for(endpoint: &GeneratedEndpoint) -> Vec<TestMode> {
                 "basic" | "concrete" => concrete_args(endpoint),
                 other => args_for_mode(endpoint, other),
             };
-            let builder_overrides = match mode_name {
+            let mut builder_overrides = match mode_name {
                 "basic" | "concrete" => Vec::new(),
                 other => builder_overrides_for_mode(endpoint, other),
             };
+            // The one day comes from `anchor_dates`. The vendor's minimum
+            // for `*` here is `1m`; `1h` keeps the chain-wide cells cheap.
+            if matches!(mode_name, "all_exps_one_strike" | "bulk_chain")
+                && endpoint_expiration_wildcard_needs_minute_interval(endpoint.name)
+            {
+                assert!(
+                    builder_params(endpoint)
+                        .iter()
+                        .any(|p| p.name == "interval"),
+                    "{} takes `*` only on a minute interval but has no `interval` parameter",
+                    endpoint.name
+                );
+                builder_overrides.push(("interval".to_string(), "1h".to_string()));
+            }
             TestMode {
                 name: mode_name.to_string(),
                 rationale: rationale_for_mode(mode_name),
