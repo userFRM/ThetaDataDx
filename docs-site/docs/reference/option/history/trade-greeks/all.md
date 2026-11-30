@@ -55,7 +55,7 @@ Fetch all Greeks on each trade for an option contract.
 | `strike_range` | int | no | - | Strike range filter |
 | `start_date` | date | no | - | Start date YYYYMMDD |
 | `end_date` | date | no | - | End date YYYYMMDD |
-| `perf_boost_intraday` | bool | no | `false` | When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. |
+| `perf_boost_intraday` | bool | no | `true` | When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. |
 | `timeout_ms` | int | no | - | Per-request deadline in milliseconds. 0 means no deadline. |
 
 ## Response

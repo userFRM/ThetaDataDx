@@ -422,7 +422,7 @@ x-anchors:
     required: false
     schema:
       type: boolean
-      default: false
+      default: true
     description: >-
       When true, the underlying price for a current-day query is looked up with
       1-second precision instead of millisecond precision, which answers faster.
@@ -489,10 +489,10 @@ x-anchors:
     required: false
     schema:
       type: boolean
-      default: true
+      default: false
     description: >-
       Affects requests for current-day data only. When true, each trade is
-      matched with a quote by millisecond timestamp.
+      matched with a quote by millisecond timestamp, as for historical data.
 
   exercise_style-param: &exercise_style-param
     name: exercise_style

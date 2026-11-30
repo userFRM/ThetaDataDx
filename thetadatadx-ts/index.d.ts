@@ -958,7 +958,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `exclusive`: `true`
    * - `venue`: `"nqb"`
-   * - `use_time_based_trade_quote`: `true`
+   * - `use_time_based_trade_quote`: `false`
    */
   stockHistoryTradeQuote(symbol: string, options?: StockHistoryTradeQuoteOptions | undefined | null): Promise<Array<TradeQuoteTick>>
   /** Stream `stock_history_trade_quote` rows into `callback` without materialising the full response in memory. `callback(rows: TradeQuoteTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `stockHistoryTradeQuote` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1395,7 +1395,7 @@ export declare class MarketDataClient {
    * - `start_time`: `"09:30:00"`
    * - `end_time`: `"16:00:00"`
    * - `exclusive`: `true`
-   * - `use_time_based_trade_quote`: `true`
+   * - `use_time_based_trade_quote`: `false`
    */
   optionHistoryTradeQuote(symbol: string, expiration: string, options?: OptionHistoryTradeQuoteOptions | undefined | null): Promise<Array<TradeQuoteTick>>
   /** Stream `option_history_trade_quote` rows into `callback` without materialising the full response in memory. `callback(rows: TradeQuoteTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeQuote` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1523,7 +1523,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksAll(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksAllOptions | undefined | null): Promise<Array<TradeGreeksAllTick>>
   /** Stream `option_history_trade_greeks_all` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksAllTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksAll` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1547,7 +1547,7 @@ export declare class MarketDataClient {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksAll(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksAllOptions | undefined | null): Promise<Array<TradeGreeksAllTick>>
   /** Stream `option_history_binomial_trade_greeks_all` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksAllTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksAll` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1616,7 +1616,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksFirstOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksFirstOrderOptions | undefined | null): Promise<Array<TradeGreeksFirstOrderTick>>
   /** Stream `option_history_trade_greeks_first_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksFirstOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksFirstOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1640,7 +1640,7 @@ export declare class MarketDataClient {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksFirstOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksFirstOrderOptions | undefined | null): Promise<Array<TradeGreeksFirstOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_first_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksFirstOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksFirstOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1709,7 +1709,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksSecondOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksSecondOrderOptions | undefined | null): Promise<Array<TradeGreeksSecondOrderTick>>
   /** Stream `option_history_trade_greeks_second_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksSecondOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksSecondOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1733,7 +1733,7 @@ export declare class MarketDataClient {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksSecondOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksSecondOrderOptions | undefined | null): Promise<Array<TradeGreeksSecondOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_second_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksSecondOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksSecondOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1802,7 +1802,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksThirdOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksThirdOrderOptions | undefined | null): Promise<Array<TradeGreeksThirdOrderTick>>
   /** Stream `option_history_trade_greeks_third_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksThirdOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksThirdOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1826,7 +1826,7 @@ export declare class MarketDataClient {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksThirdOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksThirdOrderOptions | undefined | null): Promise<Array<TradeGreeksThirdOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_third_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksThirdOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksThirdOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -1868,7 +1868,7 @@ export declare class MarketDataClient {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksImpliedVolatility(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksImpliedVolatilityOptions | undefined | null): Promise<Array<TradeGreeksImpliedVolatilityTick>>
   /** Stream `option_history_trade_greeks_implied_volatility` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksImpliedVolatilityTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksImpliedVolatility` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2275,7 +2275,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `exclusive`: `true`
    * - `venue`: `"nqb"`
-   * - `use_time_based_trade_quote`: `true`
+   * - `use_time_based_trade_quote`: `false`
    */
   stockHistoryTradeQuote(symbol: string, options?: StockHistoryTradeQuoteOptions | undefined | null): Promise<Array<TradeQuoteTick>>
   /** Stream `stock_history_trade_quote` rows into `callback` without materialising the full response in memory. `callback(rows: TradeQuoteTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `stockHistoryTradeQuote` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2712,7 +2712,7 @@ export declare class MarketDataView {
    * - `start_time`: `"09:30:00"`
    * - `end_time`: `"16:00:00"`
    * - `exclusive`: `true`
-   * - `use_time_based_trade_quote`: `true`
+   * - `use_time_based_trade_quote`: `false`
    */
   optionHistoryTradeQuote(symbol: string, expiration: string, options?: OptionHistoryTradeQuoteOptions | undefined | null): Promise<Array<TradeQuoteTick>>
   /** Stream `option_history_trade_quote` rows into `callback` without materialising the full response in memory. `callback(rows: TradeQuoteTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeQuote` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2840,7 +2840,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksAll(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksAllOptions | undefined | null): Promise<Array<TradeGreeksAllTick>>
   /** Stream `option_history_trade_greeks_all` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksAllTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksAll` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2864,7 +2864,7 @@ export declare class MarketDataView {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksAll(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksAllOptions | undefined | null): Promise<Array<TradeGreeksAllTick>>
   /** Stream `option_history_binomial_trade_greeks_all` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksAllTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksAll` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2933,7 +2933,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksFirstOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksFirstOrderOptions | undefined | null): Promise<Array<TradeGreeksFirstOrderTick>>
   /** Stream `option_history_trade_greeks_first_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksFirstOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksFirstOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -2957,7 +2957,7 @@ export declare class MarketDataView {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksFirstOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksFirstOrderOptions | undefined | null): Promise<Array<TradeGreeksFirstOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_first_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksFirstOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksFirstOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -3026,7 +3026,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksSecondOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksSecondOrderOptions | undefined | null): Promise<Array<TradeGreeksSecondOrderTick>>
   /** Stream `option_history_trade_greeks_second_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksSecondOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksSecondOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -3050,7 +3050,7 @@ export declare class MarketDataView {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksSecondOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksSecondOrderOptions | undefined | null): Promise<Array<TradeGreeksSecondOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_second_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksSecondOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksSecondOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -3119,7 +3119,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksThirdOrder(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksThirdOrderOptions | undefined | null): Promise<Array<TradeGreeksThirdOrderTick>>
   /** Stream `option_history_trade_greeks_third_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksThirdOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksThirdOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -3143,7 +3143,7 @@ export declare class MarketDataView {
    * - `rate_type`: `"sofr"`
    * - `binomial_steps`: `101`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryBinomialTradeGreeksThirdOrder(symbol: string, expiration: string, options?: OptionHistoryBinomialTradeGreeksThirdOrderOptions | undefined | null): Promise<Array<TradeGreeksThirdOrderTick>>
   /** Stream `option_history_binomial_trade_greeks_third_order` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksThirdOrderTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryBinomialTradeGreeksThirdOrder` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -3185,7 +3185,7 @@ export declare class MarketDataView {
    * - `end_time`: `"16:00:00"`
    * - `rate_type`: `"sofr"`
    * - `version`: `"latest"`
-   * - `perf_boost_intraday`: `false`
+   * - `perf_boost_intraday`: `true`
    */
   optionHistoryTradeGreeksImpliedVolatility(symbol: string, expiration: string, options?: OptionHistoryTradeGreeksImpliedVolatilityOptions | undefined | null): Promise<Array<TradeGreeksImpliedVolatilityTick>>
   /** Stream `option_history_trade_greeks_implied_volatility` rows into `callback` without materialising the full response in memory. `callback(rows: TradeGreeksImpliedVolatilityTick[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. Under `bulkFetch = "auto"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = "off"` to restore it). This is the memory-bounded companion to the `optionHistoryTradeGreeksImpliedVolatility` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
@@ -6415,7 +6415,7 @@ export interface OptionHistoryBinomialTradeGreeksAllOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /** Exercise style used to price the option on the binomial tree: `american` allows early exercise at every node, `european` only at expiration. When omitted, European-style index options (such as SPX, SPXW, XSP, NDX, RUT and VIX) are priced as European and every other root as American. Accepted values: `american`, `european`. */
   exerciseStyle?: string
@@ -6465,7 +6465,7 @@ export interface OptionHistoryBinomialTradeGreeksFirstOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /** Exercise style used to price the option on the binomial tree: `american` allows early exercise at every node, `european` only at expiration. When omitted, European-style index options (such as SPX, SPXW, XSP, NDX, RUT and VIX) are priced as European and every other root as American. Accepted values: `american`, `european`. */
   exerciseStyle?: string
@@ -6515,7 +6515,7 @@ export interface OptionHistoryBinomialTradeGreeksSecondOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /** Exercise style used to price the option on the binomial tree: `american` allows early exercise at every node, `european` only at expiration. When omitted, European-style index options (such as SPX, SPXW, XSP, NDX, RUT and VIX) are priced as European and every other root as American. Accepted values: `american`, `european`. */
   exerciseStyle?: string
@@ -6565,7 +6565,7 @@ export interface OptionHistoryBinomialTradeGreeksThirdOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /** Exercise style used to price the option on the binomial tree: `american` allows early exercise at every node, `european` only at expiration. When omitted, European-style index options (such as SPX, SPXW, XSP, NDX, RUT and VIX) are priced as European and every other root as American. Accepted values: `american`, `european`. */
   exerciseStyle?: string
@@ -6995,7 +6995,7 @@ export interface OptionHistoryTradeGreeksAllOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -7041,7 +7041,7 @@ export interface OptionHistoryTradeGreeksFirstOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -7087,7 +7087,7 @@ export interface OptionHistoryTradeGreeksImpliedVolatilityOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -7133,7 +7133,7 @@ export interface OptionHistoryTradeGreeksSecondOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -7179,7 +7179,7 @@ export interface OptionHistoryTradeGreeksThirdOrderOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted. */
+  /** When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted. */
   perfBoostIntraday?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -7251,7 +7251,7 @@ export interface OptionHistoryTradeQuoteOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted. */
+  /** Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted. */
   useTimeBasedTradeQuote?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;
@@ -8517,7 +8517,7 @@ export interface StockHistoryTradeQuoteOptions {
   startDate?: string
   /** End date YYYYMMDD */
   endDate?: string
-  /** Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted. */
+  /** Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted. */
   useTimeBasedTradeQuote?: boolean
   /**
    * Per-call deadline as a non-negative whole number of milliseconds;

@@ -3885,7 +3885,7 @@ class StockHistoryTradeQuoteBuilder(_ChunkedBuilder[TradeQuoteTickList]):
         ...
 
     def use_time_based_trade_quote(self, value: bool) -> Self:
-        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."""
+        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."""
         ...
 
 
@@ -5086,7 +5086,7 @@ class OptionHistoryTradeQuoteBuilder(_ChunkedBuilder[TradeQuoteTickList]):
         ...
 
     def use_time_based_trade_quote(self, value: bool) -> Self:
-        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."""
+        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."""
         ...
 
 
@@ -5492,7 +5492,7 @@ class OptionHistoryTradeGreeksAllBuilder(_ChunkedBuilder[TradeGreeksAllTickList]
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -5569,7 +5569,7 @@ class OptionHistoryBinomialTradeGreeksAllBuilder(_ChunkedBuilder[TradeGreeksAllT
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -5796,7 +5796,7 @@ class OptionHistoryTradeGreeksFirstOrderBuilder(_ChunkedBuilder[TradeGreeksFirst
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -5873,7 +5873,7 @@ class OptionHistoryBinomialTradeGreeksFirstOrderBuilder(_ChunkedBuilder[TradeGre
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6100,7 +6100,7 @@ class OptionHistoryTradeGreeksSecondOrderBuilder(_ChunkedBuilder[TradeGreeksSeco
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -6177,7 +6177,7 @@ class OptionHistoryBinomialTradeGreeksSecondOrderBuilder(_ChunkedBuilder[TradeGr
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6404,7 +6404,7 @@ class OptionHistoryTradeGreeksThirdOrderBuilder(_ChunkedBuilder[TradeGreeksThird
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -6481,7 +6481,7 @@ class OptionHistoryBinomialTradeGreeksThirdOrderBuilder(_ChunkedBuilder[TradeGre
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6627,7 +6627,7 @@ class OptionHistoryTradeGreeksImpliedVolatilityBuilder(_ChunkedBuilder[TradeGree
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -7245,7 +7245,7 @@ class _AsyncMarketData:
         venue: Optional[Union[str, Venue]] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeQuoteTickList]:
         """Fetch combined trade + quote ticks for a stock on a given date.
@@ -7258,7 +7258,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
         - `venue`: `"nqb"`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8144,7 +8144,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeQuoteTickList]:
         """Fetch combined trade + quote ticks for an option contract.
@@ -8160,7 +8160,7 @@ class _AsyncMarketData:
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8389,7 +8389,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksAllTickList]:
         """Fetch all Greeks on each trade for an option contract.
@@ -8406,7 +8406,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8433,7 +8433,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksAllTickList]:
@@ -8453,7 +8453,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8569,7 +8569,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksFirstOrderTickList]:
         """Fetch first-order Greeks on each trade for an option contract.
@@ -8586,7 +8586,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8613,7 +8613,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksFirstOrderTickList]:
@@ -8633,7 +8633,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8749,7 +8749,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksSecondOrderTickList]:
         """Fetch second-order Greeks on each trade for an option contract.
@@ -8766,7 +8766,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8793,7 +8793,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksSecondOrderTickList]:
@@ -8813,7 +8813,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8929,7 +8929,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksThirdOrderTickList]:
         """Fetch third-order Greeks on each trade for an option contract.
@@ -8946,7 +8946,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8973,7 +8973,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksThirdOrderTickList]:
@@ -8993,7 +8993,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -9060,7 +9060,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksImpliedVolatilityTickList]:
         """Fetch implied volatility on each trade for an option contract.
@@ -9076,7 +9076,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -9859,7 +9859,7 @@ class MarketDataView(_AsyncMarketData):
         venue: Optional[Union[str, Venue]] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
         """Fetch combined trade + quote ticks for a stock on a given date.
@@ -9872,7 +9872,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
         - `venue`: `"nqb"`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
         """
         ...
 
@@ -10895,7 +10895,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
         """Fetch combined trade + quote ticks for an option contract.
@@ -10911,7 +10911,7 @@ class MarketDataView(_AsyncMarketData):
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
         """
         ...
 
@@ -11174,7 +11174,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksAllTickList:
         """Fetch all Greeks on each trade for an option contract.
@@ -11191,7 +11191,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11223,7 +11223,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksAllTickList:
@@ -11243,7 +11243,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11374,7 +11374,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksFirstOrderTickList:
         """Fetch first-order Greeks on each trade for an option contract.
@@ -11391,7 +11391,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11423,7 +11423,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksFirstOrderTickList:
@@ -11443,7 +11443,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11574,7 +11574,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksSecondOrderTickList:
         """Fetch second-order Greeks on each trade for an option contract.
@@ -11591,7 +11591,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11623,7 +11623,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksSecondOrderTickList:
@@ -11643,7 +11643,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11774,7 +11774,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksThirdOrderTickList:
         """Fetch third-order Greeks on each trade for an option contract.
@@ -11791,7 +11791,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11823,7 +11823,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksThirdOrderTickList:
@@ -11843,7 +11843,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11920,7 +11920,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksImpliedVolatilityTickList:
         """Fetch implied volatility on each trade for an option contract.
@@ -11936,7 +11936,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 

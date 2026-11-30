@@ -223,8 +223,8 @@ macro_rules! __param {
         "When true, quotes whose timestamp equals the trade timestamp are excluded; only quotes strictly before the trade are paired. Defaults to true, matching the terminal, which injects exclusive=true when the value is omitted."
     } $($s)* } };
     (use_time_based_trade_quote_flag $($s:tt)*) => { $crate::__resolve! { @def {
-        use_time_based_trade_quote opt Bool [true]
-        "Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."
+        use_time_based_trade_quote opt Bool [false]
+        "Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."
     } $($s)* } };
     (max_dte_filter $($s:tt)*) => { $crate::__resolve! { @def {
         max_dte opt Int []
@@ -286,8 +286,8 @@ macro_rules! __param {
         "Where each contract's implied volatility comes from: `own_quote` uses the contract's own midpoint, `out_of_the_money` the out-of-the-money option at the same strike, which smooths deep in-the-money Greeks. `out_of_the_money` requires `strike=*` and `right=both`, and an `interval` on history requests. Defaults to `own_quote`, matching the terminal, which sends `own_quote` when the value is omitted. Accepted values: `own_quote`, `out_of_the_money`."
     } $($s)* } };
     (perf_boost_intraday_flag $($s:tt)*) => { $crate::__resolve! { @def {
-        perf_boost_intraday opt Bool [false]
-        "When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."
+        perf_boost_intraday opt Bool [true]
+        "When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."
     } $($s)* } };
     (current_day_only_flag $($s:tt)*) => { $crate::__resolve! { @def {
         current_day_only opt Bool [false]
