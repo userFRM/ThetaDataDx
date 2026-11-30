@@ -20,10 +20,10 @@ use super::error::observed_name;
 use super::headers::find_header;
 use crate::proto;
 use crate::tdbe::types::tick::{
-    CalendarDay, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
+    CalendarDay, Dividend, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
     GreeksSecondOrderTick, GreeksThirdOrderTick, IndexPriceAtTimeTick, InterestRateTick,
     IntervalQuoteTick, IvTick, MarketValueTick, OhlcTick, OpenInterestTick, OptionContract,
-    PriceTick, QuoteTick, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
+    PriceTick, QuoteTick, Split, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
     TradeGreeksImpliedVolatilityTick, TradeGreeksSecondOrderTick, TradeGreeksThirdOrderTick,
     TradeQuoteTick, TradeTick,
 };
@@ -252,6 +252,33 @@ pub(crate) fn row_text(
         other => Err(DecodeError::TypeMismatch {
             column: idx,
             expected: "Text",
+            observed: observed_name(other),
+        }),
+    }
+}
+
+/// Decode a boolean cell.
+///
+/// `Boolean(b)` → `Ok(Some(b))`, `NullValue` → `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns [`DecodeError::TypeMismatch`] on any other cell type and
+/// [`DecodeError::MissingCell`] when the row is shorter than `idx`.
+#[inline]
+pub(crate) fn row_bool(
+    row: &proto::DataValueList,
+    idx: usize,
+) -> Result<Option<bool>, DecodeError> {
+    let Some(dv) = row.values.get(idx) else {
+        return Err(DecodeError::MissingCell { column: idx });
+    };
+    match dv.data_type.as_ref() {
+        Some(proto::data_value::DataType::Boolean(b)) => Ok(Some(*b)),
+        Some(proto::data_value::DataType::NullValue(_)) => Ok(None),
+        other => Err(DecodeError::TypeMismatch {
+            column: idx,
+            expected: "Boolean",
             observed: observed_name(other),
         }),
     }
@@ -730,6 +757,7 @@ macro_rules! tick_decoder {
         }
     };
     (@seed String) => { String::new() };
+    (@seed bool) => { false };
     (@seed right) => { '\0' };
     (@seed implied_vol_source) => { crate::tdbe::types::enums::ImpliedVolSource::OwnQuote };
     (@seed f64) => { 0.0 };
@@ -741,7 +769,9 @@ macro_rules! tick_decoder {
     (@decoder $f:ident i32) => { row_number };
     (@decoder $f:ident i64) => { row_number_i64 };
     (@decoder $f:ident f64) => { row_price_f64 };
+    (@decoder $f:ident bool) => { row_bool };
     (@decoder $f:ident price) => { row_price_f64 };
+    (@decoder $f:ident date) => { row_date };
     (@decoder $f:ident String) => { row_text };
     (@decoder $f:ident right) => { row_contract_right };
     (@decoder $f:ident implied_vol_source) => { row_implied_vol_source };

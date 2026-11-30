@@ -37,6 +37,12 @@ macro_rules! ts_tick {
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident implied_vol_source [$has:ident]) => {
         ts_tick! { @cols $st [$($done)* { $f [Option<String>] vol_source [$has] }] $rest }
     };
+    (@col $st:tt $done:tt $rest:tt $f:ident price [$has:ident]) => {
+        ts_tick! { @col $st $done $rest $f f64 [$has] }
+    };
+    (@col $st:tt [$($done:tt)*] $rest:tt $f:ident f64 [$has:ident]) => {
+        ts_tick! { @cols $st [$($done)* { $f [Option<f64>] optional_float [$has] }] $rest }
+    };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident $ty:ident [$has:ident]) => {
         ts_tick! { @cols $st [$($done)* { $f [Option<f64>] optional [$has] }] $rest }
     };
@@ -44,6 +50,9 @@ macro_rules! ts_tick {
         ts_tick! { @col $st $done $rest $f i32 [] }
     };
     (@col $st:tt $done:tt $rest:tt $f:ident eod_date []) => {
+        ts_tick! { @col $st $done $rest $f i32 [] }
+    };
+    (@col $st:tt $done:tt $rest:tt $f:ident date []) => {
         ts_tick! { @col $st $done $rest $f i32 [] }
     };
     (@col $st:tt $done:tt $rest:tt $f:ident eod_num64 []) => {
@@ -63,6 +72,9 @@ macro_rules! ts_tick {
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident f64 []) => {
         ts_tick! { @cols $st [$($done)* { $f [f64] copy [] }] $rest }
+    };
+    (@col $st:tt [$($done:tt)*] $rest:tt $f:ident bool []) => {
+        ts_tick! { @cols $st [$($done)* { $f [bool] copy [] }] $rest }
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident String []) => {
         ts_tick! { @cols $st [$($done)* { $f [String] string [] }] $rest }
@@ -218,6 +230,7 @@ macro_rules! ts_tick {
     (@to_js right $t:tt $f:ident []) => { if $t.$f == '\0' { String::new() } else { $t.$f.to_string() } };
     (@to_js status $t:tt $f:ident []) => { $t.$f.as_str().to_string() };
     (@to_js optional $t:tt $f:ident [$has:ident]) => { if $t.$has { Some(f64::from($t.$f)) } else { None } };
+    (@to_js optional_float $t:tt $f:ident [$has:ident]) => { $t.$has.then_some($t.$f) };
     (@to_js vol_source $t:tt $f:ident [$has:ident]) => { $t.$has.then(|| $t.$f.as_str().to_string()) };
 
     // JavaScript object to core row, rejecting a value the core type cannot
@@ -261,6 +274,7 @@ macro_rules! ts_tick {
     (@from_js optional $r:tt $f:ident) => {
         match $r.$f { Some(v) => number_to_i32(stringify!($f), v)?, None => 0 }
     };
+    (@from_js optional_float $r:tt $f:ident) => { $r.$f.unwrap_or(0.0) };
 }
 
 thetadatadx::__ticks! { ts_ticks {} }

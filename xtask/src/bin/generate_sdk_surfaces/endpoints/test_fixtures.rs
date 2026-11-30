@@ -13,6 +13,7 @@ const CATEGORY_SYMBOLS: &[(&str, &str)] = &[
     ("option", "SPY"),
     ("index", "SPX"),
     ("rate", "SOFR"),
+    ("corporate_action", "AAPL"),
 ];
 
 /// The value sent for a parameter that is not a symbol, by type.

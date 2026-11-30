@@ -3995,6 +3995,70 @@ paths:
           source: |
             auto interest_rate = client.market_data().interest_rate_history_eod("SOFR", "20250303", "20250303");
 
+  /v3/corporate_action/dividend:
+    x-min-subscription: standard
+    get:
+      operationId: corporateActionDividend
+      summary: "Fetch the dividend events of a symbol across a date range."
+      description: |
+        - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
+        - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+
+        gRPC: GetCorporateActionDividend
+      tags: [Corporate Action]
+      parameters:
+        - *symbol-param
+        - *start_date-param
+        - *end_date-param
+        - *format-param
+      responses:
+        '200': *v3-response
+      x-code-examples:
+        - lang: rust
+          label: Rust
+          source: |
+            let dividends = client.market_data().corporate_action_dividend("AAPL", "20250303", "20250303").await?;
+        - lang: python
+          label: Python
+          source: |
+            dividends = client.market_data.corporate_action_dividend("AAPL", "20250303", "20250303")
+        - lang: cpp
+          label: C++
+          source: |
+            auto dividends = client.market_data().corporate_action_dividend("AAPL", "20250303", "20250303");
+
+  /v3/corporate_action/split:
+    x-min-subscription: standard
+    get:
+      operationId: corporateActionSplit
+      summary: "Fetch the split events of a symbol across a date range."
+      description: |
+        - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
+        - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+
+        gRPC: GetCorporateActionSplit
+      tags: [Corporate Action]
+      parameters:
+        - *symbol-param
+        - *start_date-param
+        - *end_date-param
+        - *format-param
+      responses:
+        '200': *v3-response
+      x-code-examples:
+        - lang: rust
+          label: Rust
+          source: |
+            let splits = client.market_data().corporate_action_split("AAPL", "20250303", "20250303").await?;
+        - lang: python
+          label: Python
+          source: |
+            splits = client.market_data.corporate_action_split("AAPL", "20250303", "20250303")
+        - lang: cpp
+          label: C++
+          source: |
+            auto splits = client.market_data().corporate_action_split("AAPL", "20250303", "20250303");
+
   # --- END GENERATED ROUTES ---
 
   # =========================================================================

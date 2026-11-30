@@ -41,12 +41,13 @@ pub(super) fn render_subscriptions_page(
          For pricing, see [thetadata.net](https://www.thetadata.net/subscribe.html).\n",
     );
 
-    let categories: [(&str, &str); 5] = [
+    let categories: [(&str, &str); 6] = [
         ("stock", "Stock"),
         ("option", "Option"),
         ("index", "Index"),
         ("calendar", "Calendar"),
         ("rate", "Interest Rate"),
+        ("corporate_action", "Corporate Action"),
     ];
 
     for (category, label) in categories {
@@ -65,7 +66,7 @@ pub(super) fn render_subscriptions_page(
         );
         out.push_str("|---|:---:|:---:|:---:|:---:|\n");
 
-        let flat = matches!(category, "calendar" | "rate");
+        let flat = matches!(category, "calendar" | "rate" | "corporate_action");
         let mut last_group = String::new();
         for endpoint in &in_category {
             if !flat {

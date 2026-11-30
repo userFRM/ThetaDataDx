@@ -1,0 +1,20 @@
+200 OK
+content-type: text/html; charset=utf-8
+
+<!DOCTYPE html><html lang="en">
+<head><title>Theta Data</title></head>
+<body>
+<table style="width:100%; text-align: center;"><thead><tr><th>announcement_date</th><th>ex_dividend_date</th><th>record_date</th><th>payment_date</th><th>amount</th><th>event_code</th><th>is_component</th><th>distribution_type</th></tr></thead>
+<tbody><tr><td>2020-07-01</td><td>2020-07-01</td><td>2020-07-02</td><td>2020-07-08</td><td>0.0061</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-06-30</td><td>2020-07-01</td><td>2020-07-02</td><td>2020-07-08</td><td>0.006086</td><td>DIV</td><td>true</td><td>UNSPECIFIED</td></tr>
+<tr><td>2020-08-01</td><td>2020-08-03</td><td>2020-08-04</td><td>2020-08-07</td><td>0.0105</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-09-01</td><td>2020-09-01</td><td>2020-09-02</td><td>2020-09-08</td><td>0.0068</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-08-31</td><td>2020-09-01</td><td>2020-09-02</td><td>2020-09-08</td><td>0.006799</td><td>DIV</td><td>true</td><td>INCOME</td></tr>
+<tr><td>2020-10-01</td><td>2020-10-01</td><td>2020-10-02</td><td>2020-10-07</td><td>0.0052</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-09-30</td><td>2020-10-01</td><td>2020-10-02</td><td>2020-10-07</td><td>0.005154</td><td>DIV</td><td>true</td><td>INCOME</td></tr>
+<tr><td>2020-10-31</td><td>2020-11-02</td><td>2020-11-03</td><td>2020-11-06</td><td>0.005115</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-11-30</td><td>2020-12-01</td><td>2020-12-02</td><td>2020-12-07</td><td>0.005475</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2020-12-17</td><td>2020-12-17</td><td>2020-12-18</td><td>2020-12-23</td><td>0.00618</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2021-01-29</td><td>2021-02-01</td><td>2021-02-02</td><td>2021-02-05</td><td>0.004968</td><td>DIV</td><td>false</td><td>CASH</td></tr>
+<tr><td>2021-02-26</td><td>2021-03-05</td><td>2021-03-05</td><td>2021-03-05</td><td>null</td><td>DIV</td><td>false</td><td>INCOME</td></tr>
+</tbody></table></body></html>

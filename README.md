@@ -312,8 +312,8 @@ with client.streaming(on_full_trade) as session:
 
 ## Endpoint coverage
 
-81 typed endpoints across stocks, options, indices, the market calendar, and
-interest rates, plus real-time streaming.
+83 typed endpoints across stocks, options, indices, the market calendar,
+interest rates and corporate actions, plus real-time streaming.
 
 | Category | Endpoints | Examples |
 |---|---|---|
@@ -322,6 +322,7 @@ interest rates, plus real-time streaming.
 | Index | 10 | EOD, OHLC, price, snapshots, flat files |
 | Calendar | 3 | Market open/close, holidays, early closes |
 | Interest rate | 1 | EOD rate history |
+| Corporate action | 2 | Dividends, splits |
 
 The full per-language method list lives in the
 [API Reference](https://userfrm.github.io/ThetaDataDx/reference/).

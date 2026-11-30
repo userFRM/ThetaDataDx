@@ -176,6 +176,9 @@ For option tools, `"*"` is the wildcard value for `strike` and `expiration`, as 
 - `calendar_open_today`, `calendar_on_date`, `calendar_year`
 - `interest_rate_history_eod`
 
+### Corporate Actions (2 tools)
+- `corporate_action_dividend`, `corporate_action_split`
+
 ### Entitlements (1 tool)
 
 Advertised only when a client is connected.

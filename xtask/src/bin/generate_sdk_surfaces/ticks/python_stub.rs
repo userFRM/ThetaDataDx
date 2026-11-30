@@ -51,8 +51,9 @@ class _TickList(Generic[_Row]):
 /// The Python type of a column, the type its row attribute holds.
 fn py_type(ty: &str) -> &'static str {
     match ty {
-        "i32" | "i64" | "eod_num" | "eod_num64" | "eod_date" => "int",
+        "i32" | "i64" | "eod_num" | "eod_num64" | "eod_date" | "date" => "int",
         "f64" | "price" | "eod_price" => "float",
+        "bool" => "bool",
         "String" | "right" | "calendar_status" | "implied_vol_source" => "str",
         other => panic!("no Python type for tick column type '{other}'"),
     }
@@ -128,8 +129,9 @@ fn render_row(out: &mut String, tick: &Tick) {
     for column in tick.columns {
         let field = py_field(column.field);
         let base = py_type(column.ty);
-        // A nullable column is `None` when the response did not carry it,
-        // which the table's Rust documentation says through `columns()`.
+        // A nullable column is `None` when its cell was empty or the response
+        // did not carry it, which the table's Rust documentation says through
+        // the presence flag and `columns()`.
         let (ty, doc) = if column.nullable {
             let first = column
                 .doc
@@ -139,7 +141,7 @@ fn render_row(out: &mut String, tick: &Tick) {
             (
                 format!("Optional[{base}]"),
                 format!(
-                    "{} `None` when the response carried no such column.",
+                    "{} `None` when the cell was empty or the response carried no such column.",
                     first.trim_end()
                 ),
             )

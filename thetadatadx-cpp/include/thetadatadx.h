@@ -132,6 +132,33 @@ typedef struct {
 
 typedef struct { const ThetaDataDxOptionContract* data; size_t len; } ThetaDataDxOptionContractArray;
 
+/* ── Dividend and Split (have heap-allocated code strings) ── */
+
+typedef struct {
+    int32_t announcement_date;      /* YYYYMMDD; 0 when has_announcement_date is false */
+    bool has_announcement_date;     /* false while the dividend is pending */
+    int32_t ex_dividend_date;       /* YYYYMMDD */
+    int32_t record_date;            /* YYYYMMDD */
+    int32_t payment_date;           /* YYYYMMDD */
+    double amount;                  /* USD per share; 0.0 when has_amount is false */
+    bool has_amount;                /* false when the source states no amount, which is not a payment of zero */
+    const char* event_code;         /* heap-allocated, freed with thetadatadx_dividend_array_free */
+    bool is_component;              /* true when the row is one part of a payment broken out by tax character */
+    const char* distribution_type;  /* heap-allocated, freed with thetadatadx_dividend_array_free */
+} ThetaDataDxDividend;
+
+typedef struct { const ThetaDataDxDividend* data; size_t len; } ThetaDataDxDividendArray;
+
+typedef struct {
+    int32_t effective_date;  /* YYYYMMDD */
+    double before_shares;
+    double after_shares;
+    double split_ratio;      /* before_shares / after_shares */
+    const char* event_code;  /* heap-allocated, freed with thetadatadx_split_array_free */
+} ThetaDataDxSplit;
+
+typedef struct { const ThetaDataDxSplit* data; size_t len; } ThetaDataDxSplitArray;
+
 /* ── String array (for list endpoints) ── */
 
 typedef struct {
@@ -151,11 +178,14 @@ typedef struct {
     size_t len;
 } ThetaDataDxSubscriptionArray;
 
-/** Free an option-contract or string array returned by its data call.
+/** Free an option-contract, dividend, split or string array returned by its
+ *  data call, including every string it holds.
  *  @param arr The array returned by the data call; a NULL/empty
  *             (data=NULL, len=0) array is a no-op.
  *  @note Call exactly once per returned array. */
 void thetadatadx_option_contract_array_free(ThetaDataDxOptionContractArray arr);
+void thetadatadx_dividend_array_free(ThetaDataDxDividendArray arr);
+void thetadatadx_split_array_free(ThetaDataDxSplitArray arr);
 void thetadatadx_string_array_free(ThetaDataDxStringArray arr);
 /** Free a subscription array returned by an active-subscriptions query.
  *  @param arr Array from thetadatadx_*_active_subscriptions; no-op when NULL.

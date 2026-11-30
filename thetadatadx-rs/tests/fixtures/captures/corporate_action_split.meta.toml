@@ -1,0 +1,14 @@
+# Captured from prod MDDS on 2026-11-30 via:
+#   corporate_action_split("AAPL", "20140101", "20251231")
+# One chunk: the 7-for-1 split of 2014 and the 4-for-1 split of 2020.
+
+endpoint = "corporate_action_split"
+tick_type = "Split"
+expected_rows = 2
+expected_headers = ["effective_date", "before_shares", "after_shares", "split_ratio", "event_code"]
+
+first_row_effective_date = 20140609
+first_row_before_shares = 1.0
+first_row_after_shares = 7.0
+first_row_split_ratio = 0.142857143
+first_row_event_code = "SD"

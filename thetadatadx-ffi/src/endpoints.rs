@@ -17,18 +17,19 @@ use crate::error::{
 };
 use crate::runtime;
 use crate::types::{
-    ThetaDataDxCalendarDayArray, ThetaDataDxColumnPresence, ThetaDataDxEodTickArray,
-    ThetaDataDxGreeksAllTickArray, ThetaDataDxGreeksEodTickArray,
+    ThetaDataDxCalendarDayArray, ThetaDataDxColumnPresence, ThetaDataDxDividendArray,
+    ThetaDataDxEodTickArray, ThetaDataDxGreeksAllTickArray, ThetaDataDxGreeksEodTickArray,
     ThetaDataDxGreeksFirstOrderTickArray, ThetaDataDxGreeksSecondOrderTickArray,
     ThetaDataDxGreeksThirdOrderTickArray, ThetaDataDxIndexPriceAtTimeTickArray,
     ThetaDataDxInterestRateTickArray, ThetaDataDxIntervalQuoteTickArray, ThetaDataDxIvTickArray,
     ThetaDataDxMarketDataClient, ThetaDataDxMarketValueTickArray, ThetaDataDxOhlcTickArray,
     ThetaDataDxOpenInterestTickArray, ThetaDataDxOptionContractArray, ThetaDataDxPriceTickArray,
-    ThetaDataDxQuoteTickArray, ThetaDataDxStringArray, ThetaDataDxTradeGreeksAllTickArray,
-    ThetaDataDxTradeGreeksFirstOrderTickArray, ThetaDataDxTradeGreeksImpliedVolatilityTickArray,
-    ThetaDataDxTradeGreeksSecondOrderTickArray, ThetaDataDxTradeGreeksThirdOrderTickArray,
-    ThetaDataDxTradeQuoteTickArray, ThetaDataDxTradeTickArray, insert_bool_arg, insert_float_arg,
-    insert_int_arg, insert_optional_str_arg,
+    ThetaDataDxQuoteTickArray, ThetaDataDxSplitArray, ThetaDataDxStringArray,
+    ThetaDataDxTradeGreeksAllTickArray, ThetaDataDxTradeGreeksFirstOrderTickArray,
+    ThetaDataDxTradeGreeksImpliedVolatilityTickArray, ThetaDataDxTradeGreeksSecondOrderTickArray,
+    ThetaDataDxTradeGreeksThirdOrderTickArray, ThetaDataDxTradeQuoteTickArray,
+    ThetaDataDxTradeTickArray, insert_bool_arg, insert_float_arg, insert_int_arg,
+    insert_optional_str_arg,
 };
 
 // ── Market-data server-stream callback C ABI ──

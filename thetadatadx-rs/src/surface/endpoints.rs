@@ -1409,6 +1409,30 @@ macro_rules! __endpoints {
                     "  `TREASURY_Y7`, `TREASURY_Y10`, `TREASURY_Y20`, `TREASURY_Y30`.",
                 ],
             }
+            chunked corporate_action_dividend {
+                group: corporate_action / history,
+                rest: "/v3/corporate_action/dividend",
+                returns: Dividend,
+                params: [stock_symbol date_range_required],
+                doc: [
+                    "Fetch the dividend events of a symbol across a date range.",
+                    "",
+                    "- Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).",
+                    "- One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.",
+                ],
+            }
+            chunked corporate_action_split {
+                group: corporate_action / history,
+                rest: "/v3/corporate_action/split",
+                returns: Split,
+                params: [stock_symbol date_range_required],
+                doc: [
+                    "Fetch the split events of a symbol across a date range.",
+                    "",
+                    "- Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.",
+                    "- A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.",
+                ],
+            }
         }
     };
 }

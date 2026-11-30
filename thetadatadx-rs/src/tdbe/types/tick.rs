@@ -98,7 +98,9 @@ macro_rules! tick_struct {
     (@type i32) => { i32 };
     (@type i64) => { i64 };
     (@type f64) => { f64 };
+    (@type bool) => { bool };
     (@type price) => { f64 };
+    (@type date) => { i32 };
     (@type String) => { String };
     (@type right) => { char };
     (@type calendar_status) => { crate::tdbe::types::enums::CalendarStatus };

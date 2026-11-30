@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Dividends and splits.** `corporate_action_dividend(symbol, start_date, end_date)` returns a symbol's dividends with an ex-dividend date between the two dates, and `corporate_action_split(symbol, start_date, end_date)` its splits with an effective date between them, the vendor's `corporate_action/dividend` and `corporate_action/split` routes on a Standard subscription. They are in Rust, Python, TypeScript, C and C++, on the local server at the terminal's paths, and as MCP tools. A dividend carries its announcement, ex-dividend, record and payment dates as `YYYYMMDD` integers, the per-share `amount`, the vendor's `event_code` and `distribution_type` as sent, and `is_component`, which is true when the source published the payment only as its tax-character parts, so summing `amount` over every row returned still gives the period's total. A dividend the source states no amount for, and one still pending without a declaration date, leaves that field absent rather than zero: `None` in Python, `undefined` in TypeScript, and `has_amount` or `has_announcement_date` false in Rust, C and C++. A split carries its effective date, the share counts before and after, `split_ratio` (shares before over shares after) and `event_code`, `SD` for a forward split and `CONSD` for a reverse one.
+
 ## [0.10.0] - 2026-11-23
 
 ### Changed

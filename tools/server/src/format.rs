@@ -223,6 +223,29 @@ impl Layout {
                 &["type"],
             ),
             ReturnType::InterestRateTicks => (&[&[date("created"), price("rate")]], &["created"]),
+            ReturnType::Dividends => (
+                &[&[
+                    date("announcement_date"),
+                    date("ex_dividend_date"),
+                    date("record_date"),
+                    date("payment_date"),
+                    value("amount"),
+                    value("event_code"),
+                    value("is_component"),
+                    value("distribution_type"),
+                ]],
+                &["ex_dividend_date", "amount"],
+            ),
+            ReturnType::Splits => (
+                &[&[
+                    date("effective_date"),
+                    value("before_shares"),
+                    value("after_shares"),
+                    value("split_ratio"),
+                    value("event_code"),
+                ]],
+                &["effective_date", "split_ratio"],
+            ),
             ReturnType::EodTicks => (
                 &[&[value("created"), value("last_trade")], &BAR, &QUOTE],
                 &["created"],
@@ -374,7 +397,7 @@ enum Value<'a> {
     Text(&'a str),
     /// A date or a time: quoted in JSON, and never in need of escaping.
     Time(&'a str),
-    /// A number, never quoted.
+    /// A number or a boolean, never quoted.
     Number(&'a str),
 }
 
@@ -652,6 +675,7 @@ fn cell<'a>(
             Value::Time(scratch)
         }
         Some(DataType::Text(text)) => Value::Text(text),
+        Some(DataType::Boolean(flag)) => Value::Number(if *flag { "true" } else { "false" }),
         Some(DataType::Number(number)) => match i32::try_from(*number) {
             Ok(day) if column.kind == Kind::Date && thetadatadx::time::is_valid_yyyymmdd(day) => {
                 push_date(scratch, day);

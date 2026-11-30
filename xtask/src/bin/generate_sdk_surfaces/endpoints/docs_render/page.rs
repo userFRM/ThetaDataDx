@@ -67,6 +67,8 @@ pub(super) fn endpoint_title(endpoint: &GeneratedEndpoint) -> String {
         "open_today" => "Open Today",
         "on_date" => "On Date",
         "year" => "Year",
+        "dividend" => "Dividend",
+        "split" => "Split",
         other => panic!("no docs title mapping for endpoint leaf {other}"),
     }
     .to_string()
@@ -356,6 +358,7 @@ fn category_label(category: &str) -> &'static str {
         "index" => "Index",
         "calendar" => "Calendar",
         "rate" => "Interest Rate",
+        "corporate_action" => "Corporate Action",
         other => panic!("no sidebar label for category {other}"),
     }
 }
@@ -392,8 +395,9 @@ pub(super) fn render_reference_sidebar(pages: &[PageMeta]) -> String {
             category_label(category)
         );
 
-        // Calendar / rate trees are flat — no subcategory grouping.
-        let flat = matches!(*category, "calendar" | "rate");
+        // Calendar, rate and corporate-action trees are flat: no subcategory
+        // grouping.
+        let flat = matches!(*category, "calendar" | "rate" | "corporate_action");
         if flat {
             for (i, page) in in_category.iter().enumerate() {
                 let comma = if i + 1 < in_category.len() { "," } else { "" };

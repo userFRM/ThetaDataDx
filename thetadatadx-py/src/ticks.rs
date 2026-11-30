@@ -69,6 +69,9 @@ macro_rules! py_tick {
     (@col $st:tt $done:tt $rest:tt $f:ident $pf:ident eod_date $has:tt) => {
         py_tick! { @col $st $done $rest $f $pf i32 $has }
     };
+    (@col $st:tt $done:tt $rest:tt $f:ident $pf:ident date $has:tt) => {
+        py_tick! { @col $st $done $rest $f $pf i32 $has }
+    };
     (@col $st:tt $done:tt $rest:tt $f:ident $pf:ident eod_num64 $has:tt) => {
         py_tick! { @col $st $done $rest $f $pf i64 $has }
     };
@@ -86,6 +89,9 @@ macro_rules! py_tick {
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident $pf:ident f64 []) => {
         py_tick! { @cols $st [$($done)* { $f $pf [f64] [= 0.0f64] copy [] }] $rest }
+    };
+    (@col $st:tt [$($done:tt)*] $rest:tt $f:ident $pf:ident bool []) => {
+        py_tick! { @cols $st [$($done)* { $f $pf [bool] [= false] copy [] }] $rest }
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident $pf:ident String []) => {
         py_tick! { @cols $st [$($done)* { $f $pf [String] [= String::new()] string [] }] $rest }

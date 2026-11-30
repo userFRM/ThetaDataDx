@@ -1769,3 +1769,43 @@
         });
     }
 
+    /// Fetch the dividend events of a symbol across a date range.
+    std::vector<Dividend> corporate_action_dividend(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options = {}, ColumnPresence* out_columns = nullptr) const;
+
+    /// The future resolves to the rows and the `ColumnPresence` the blocking
+    /// call fills through `out_columns`: the columns the response carried and,
+    /// when it carries one, the root each row belongs to.
+    ///
+    /// The asynchronous task captures a copy of this object (`self = *this`), so the
+    /// returned future co-owns the FFI handle and may safely outlive the object
+    /// it was launched from, including a temporary `client.market_data()` view.
+    /// The handle is freed only once the last owner (this object or the
+    /// in-flight future) drops, so there is no dangling-`this` window.
+    std::future<std::pair<std::vector<Dividend>, ColumnPresence>> corporate_action_dividend_async(std::string symbol, std::string start_date, std::string end_date, EndpointRequestOptions options = {}) const {
+        return std::async(std::launch::async, [self = *this, symbol = std::move(symbol), start_date = std::move(start_date), end_date = std::move(end_date), options = std::move(options)]() {
+            ColumnPresence columns;
+            auto rows = self.corporate_action_dividend(symbol, start_date, end_date, options, &columns);
+            return std::make_pair(std::move(rows), std::move(columns));
+        });
+    }
+
+    /// Fetch the split events of a symbol across a date range.
+    std::vector<Split> corporate_action_split(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options = {}, ColumnPresence* out_columns = nullptr) const;
+
+    /// The future resolves to the rows and the `ColumnPresence` the blocking
+    /// call fills through `out_columns`: the columns the response carried and,
+    /// when it carries one, the root each row belongs to.
+    ///
+    /// The asynchronous task captures a copy of this object (`self = *this`), so the
+    /// returned future co-owns the FFI handle and may safely outlive the object
+    /// it was launched from, including a temporary `client.market_data()` view.
+    /// The handle is freed only once the last owner (this object or the
+    /// in-flight future) drops, so there is no dangling-`this` window.
+    std::future<std::pair<std::vector<Split>, ColumnPresence>> corporate_action_split_async(std::string symbol, std::string start_date, std::string end_date, EndpointRequestOptions options = {}) const {
+        return std::async(std::launch::async, [self = *this, symbol = std::move(symbol), start_date = std::move(start_date), end_date = std::move(end_date), options = std::move(options)]() {
+            ColumnPresence columns;
+            auto rows = self.corporate_action_split(symbol, start_date, end_date, options, &columns);
+            return std::make_pair(std::move(rows), std::move(columns));
+        });
+    }
+

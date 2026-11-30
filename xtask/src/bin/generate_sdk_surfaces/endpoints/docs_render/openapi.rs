@@ -285,6 +285,7 @@ fn tag(endpoint: &GeneratedEndpoint) -> String {
     let category = match endpoint.category {
         "calendar" => return "Calendar".to_string(),
         "rate" => return "Interest Rate".to_string(),
+        "corporate_action" => return "Corporate Action".to_string(),
         "stock" => "Stock",
         "option" => "Option",
         "index" => "Index",

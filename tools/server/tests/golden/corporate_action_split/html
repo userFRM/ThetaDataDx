@@ -1,0 +1,10 @@
+200 OK
+content-type: text/html; charset=utf-8
+
+<!DOCTYPE html><html lang="en">
+<head><title>Theta Data</title></head>
+<body>
+<table style="width:100%; text-align: center;"><thead><tr><th>effective_date</th><th>before_shares</th><th>after_shares</th><th>split_ratio</th><th>event_code</th></tr></thead>
+<tbody><tr><td>2014-06-09</td><td>1.0</td><td>7.0</td><td>0.142857143</td><td>SD</td></tr>
+<tr><td>2020-08-31</td><td>1.0</td><td>4.0</td><td>0.25</td><td>SD</td></tr>
+</tbody></table></body></html>

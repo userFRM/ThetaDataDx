@@ -2097,6 +2097,28 @@ export declare class MarketDataClient {
   interestRateHistoryEODStream(symbol: string, startDate: string, endDate: string, options: InterestRateHistoryEodOptions | undefined | null, callback: (rows: Array<InterestRateTick>, columns: ColumnPresence) => void): Promise<void>
   /** Run the `interestRateHistoryEOD` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `interestRateHistoryEOD` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `interestRateTickToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
   interestRateHistoryEODWithColumns(symbol: string, startDate: string, endDate: string, options?: InterestRateHistoryEodOptions | undefined | null): Promise<InterestRateTickWithColumns>
+  /**
+   * Fetch the dividend events of a symbol across a date range.
+   *
+   * - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
+   * - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+   */
+  corporateActionDividend(symbol: string, startDate: string, endDate: string, options?: CorporateActionDividendOptions | undefined | null): Promise<Array<Dividend>>
+  /** Stream `corporate_action_dividend` rows into `callback` without materialising the full response in memory. `callback(rows: Dividend[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. This is the memory-bounded companion to the `corporateActionDividend` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
+  corporateActionDividendStream(symbol: string, startDate: string, endDate: string, options: CorporateActionDividendOptions | undefined | null, callback: (rows: Array<Dividend>, columns: ColumnPresence) => void): Promise<void>
+  /** Run the `corporateActionDividend` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `corporateActionDividend` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `dividendToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
+  corporateActionDividendWithColumns(symbol: string, startDate: string, endDate: string, options?: CorporateActionDividendOptions | undefined | null): Promise<DividendWithColumns>
+  /**
+   * Fetch the split events of a symbol across a date range.
+   *
+   * - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
+   * - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+   */
+  corporateActionSplit(symbol: string, startDate: string, endDate: string, options?: CorporateActionSplitOptions | undefined | null): Promise<Array<Split>>
+  /** Stream `corporate_action_split` rows into `callback` without materialising the full response in memory. `callback(rows: Split[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. This is the memory-bounded companion to the `corporateActionSplit` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
+  corporateActionSplitStream(symbol: string, startDate: string, endDate: string, options: CorporateActionSplitOptions | undefined | null, callback: (rows: Array<Split>, columns: ColumnPresence) => void): Promise<void>
+  /** Run the `corporateActionSplit` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `corporateActionSplit` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `splitToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
+  corporateActionSplitWithColumns(symbol: string, startDate: string, endDate: string, options?: CorporateActionSplitOptions | undefined | null): Promise<SplitWithColumns>
 }
 
 /**
@@ -3392,6 +3414,28 @@ export declare class MarketDataView {
   interestRateHistoryEODStream(symbol: string, startDate: string, endDate: string, options: InterestRateHistoryEodOptions | undefined | null, callback: (rows: Array<InterestRateTick>, columns: ColumnPresence) => void): Promise<void>
   /** Run the `interestRateHistoryEOD` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `interestRateHistoryEOD` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `interestRateTickToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
   interestRateHistoryEODWithColumns(symbol: string, startDate: string, endDate: string, options?: InterestRateHistoryEodOptions | undefined | null): Promise<InterestRateTickWithColumns>
+  /**
+   * Fetch the dividend events of a symbol across a date range.
+   *
+   * - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
+   * - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+   */
+  corporateActionDividend(symbol: string, startDate: string, endDate: string, options?: CorporateActionDividendOptions | undefined | null): Promise<Array<Dividend>>
+  /** Stream `corporate_action_dividend` rows into `callback` without materialising the full response in memory. `callback(rows: Dividend[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. This is the memory-bounded companion to the `corporateActionDividend` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
+  corporateActionDividendStream(symbol: string, startDate: string, endDate: string, options: CorporateActionDividendOptions | undefined | null, callback: (rows: Array<Dividend>, columns: ColumnPresence) => void): Promise<void>
+  /** Run the `corporateActionDividend` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `corporateActionDividend` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `dividendToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
+  corporateActionDividendWithColumns(symbol: string, startDate: string, endDate: string, options?: CorporateActionDividendOptions | undefined | null): Promise<DividendWithColumns>
+  /**
+   * Fetch the split events of a symbol across a date range.
+   *
+   * - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
+   * - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+   */
+  corporateActionSplit(symbol: string, startDate: string, endDate: string, options?: CorporateActionSplitOptions | undefined | null): Promise<Array<Split>>
+  /** Stream `corporate_action_split` rows into `callback` without materialising the full response in memory. `callback(rows: Split[], columns: ColumnPresence) => void` is invoked once per server chunk with the chunk's rows and the columns its wire carried: when the rows span several roots, `columns.symbols` holds the root of each row; when they share one, as in option and index history, `columns.symbol` holds it. A flat file's chunks come either way, so read whichever is set; a response that carries no root, such as stock history, sets neither. The chunk is freed before that stream's next chunk is fetched, so peak memory tracks a single chunk rather than the whole result. This is the memory-bounded companion to the `corporateActionSplit` method; prefer it for multi-day or full-universe pulls. The returned Promise resolves when the stream drains and rejects (typed like the buffered method) on a wire or decode error. `options` carries the same optional builder parameters and `timeoutMs` as the buffered method; the `callback` is the trailing argument. */
+  corporateActionSplitStream(symbol: string, startDate: string, endDate: string, options: CorporateActionSplitOptions | undefined | null, callback: (rows: Array<Split>, columns: ColumnPresence) => void): Promise<void>
+  /** Run the `corporateActionSplit` query and return the rows together with the columns the response's wire carried, so a projected Arrow-IPC frame is drivable from a live call. Same parameters and result rows as the `corporateActionSplit` method; the returned object adds `presentColumns` (the schema columns the wire sent, in schema order), `symbol` (the root every row shares, set for option and index history and single-symbol snapshot responses), and `symbols` (the per-row roots when the rows span several, as in a multi-symbol snapshot or a flat file). Feed them to `splitToArrowIpcProjected` for a terminal-exact columnar export that omits the columns the wire omitted and attributes each row to its symbol. */
+  corporateActionSplitWithColumns(symbol: string, startDate: string, endDate: string, options?: CorporateActionSplitOptions | undefined | null): Promise<SplitWithColumns>
 }
 
 /**
@@ -4205,6 +4249,38 @@ export interface ContractAssigned {
   contract: Contract
 }
 
+/**
+ * Optional parameters for the `corporateActionDividend` method. Keys are
+ * the camelCase parameter names; absent keys behave exactly like an
+ * omitted parameter. `timeoutMs` bounds the whole call: on expiry the
+ * returned Promise rejects and the underlying request is cancelled.
+ */
+export interface CorporateActionDividendOptions {
+  /**
+   * Per-call deadline as a non-negative whole number of milliseconds;
+   * on expiry the returned Promise rejects and the underlying request
+   * is cancelled. A non-finite, negative, or fractional value is
+   * rejected with `InvalidParameterError` rather than coerced.
+   */
+  timeoutMs?: number
+}
+
+/**
+ * Optional parameters for the `corporateActionSplit` method. Keys are
+ * the camelCase parameter names; absent keys behave exactly like an
+ * omitted parameter. `timeoutMs` bounds the whole call: on expiry the
+ * returned Promise rejects and the underlying request is cancelled.
+ */
+export interface CorporateActionSplitOptions {
+  /**
+   * Per-call deadline as a non-negative whole number of milliseconds;
+   * on expiry the returned Promise rejects and the underlying request
+   * is cancelled. A non-finite, negative, or fractional value is
+   * rejected with `InvalidParameterError` rather than coerced.
+   */
+  timeoutMs?: number
+}
+
 /** Streaming connection ended. `reason` is the integer disconnect code: the server's own when the server sent a disconnect message (wire code 12), and otherwise the code the client has always reported for the way the connection ended (4 TimedOut for its own read deadline, -1 Unspecified for a socket that closed or failed). Read the resolved reason-name field for its symbolic name, and the cause field for where the disconnect came from. */
 export interface Disconnected {
   reason: number
@@ -4223,6 +4299,88 @@ export interface Disconnected {
    * `"ReadTimeout"`. Derived from the `cause` integer.
    */
   causeName: string
+}
+
+/**
+ * Dividend. One dividend event of a symbol.
+ *
+ * One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways. `event_code` and `distribution_type` carry the vendor's codes as sent, so a code the vendor adds later still decodes.
+ */
+export interface Dividend {
+  announcementDate?: number
+  exDividendDate: number
+  recordDate: number
+  paymentDate: number
+  amount?: number
+  eventCode: string
+  isComponent: boolean
+  distributionType: string
+}
+
+/**
+ * Resolve a `Dividend` history response's wire header names to the schema
+ * columns it carried, in schema order. Feed the result to
+ * `dividendToArrowIpcProjected` for a terminal-exact columnar export. Mirrors the
+ * C ABI `thetadatadx_<tick>_present_columns` producer and Python's
+ * `<TickName>List.columns`.
+ */
+export declare function dividendPresentColumns(headers: Array<string>): Array<string>
+
+/**
+ * Serialise a hand-built `Dividend` row vector to a full-schema Arrow
+ * IPC stream (the `apache-arrow` wire form) carrying every column the
+ * tick type defines. For rows decoded from a history response, use
+ * `dividendPresentColumns` + `dividendToArrowIpcProjected` for a terminal-exact
+ * frame carrying only the wire's columns, mirroring Python's
+ * projected `<TickName>List.to_arrow()`.
+ */
+export declare function dividendToArrowIpc(rows: Array<Dividend>): Buffer
+
+/**
+ * Serialise a `Dividend` history result to a projected Arrow IPC stream
+ * carrying ONLY the columns named in `presentColumns` (build it with
+ * `dividendPresentColumns` from the response headers), optionally broadcasting
+ * `symbol` as the leading column, or emitting a per-row `symbols` column
+ * for a multi-symbol snapshot or a flat file (one value per row; takes precedence over
+ * `symbol`). The decode-fed sibling of
+ * `dividendToArrowIpc`: same wire format, projected to the wire's exact column
+ * set, matching Python's projected `<TickName>List.to_arrow()` and the C
+ * ABI `thetadatadx_<tick>_to_arrow_ipc_projected`.
+ */
+export declare function dividendToArrowIpcProjected(rows: Array<Dividend>, presentColumns: Array<string>, symbol?: string | undefined | null, symbols?: Array<string> | undefined | null): Buffer
+
+/**
+ * A decoded history result paired with the columns the response's wire
+ * actually carried. Returned by the `<method>WithColumns` variant so a
+ * live caller can serialize a projected Arrow-IPC frame (only the wire's
+ * columns, matching the terminal's columnar output) without hand-supplying
+ * the header list: pass `presentColumns` and `symbol` to `dividendToArrowIpcProjected`.
+ */
+export interface DividendWithColumns {
+  /**
+   * The decoded rows, identical to the `Array<Tick>` the buffered
+   * method returns.
+   */
+  rows: Array<Dividend>
+  /**
+   * The schema-column names the response's wire carried, in schema
+   * order; the projection set for a terminal-exact Arrow frame.
+   */
+  presentColumns: Array<string>
+  /**
+   * The response's constant `symbol` (root) when the wire carried one
+   * constant across every row (option, index, and single-symbol snapshot
+   * responses), else `undefined`.
+   */
+  symbol?: string
+  /**
+   * The response's per-row `symbol` values when the wire carried a
+   * `symbol` column that varies across rows (a multi-symbol snapshot or a
+   * flat file), one
+   * value per row so each row is attributable to its underlying, else
+   * `undefined`. Pass straight to `<tick>ToArrowIpcProjected`'s `symbols`.
+   */
+  symbols?: Array<string>
 }
 
 /**
@@ -8069,6 +8227,85 @@ export declare const enum Right {
 /** Streaming server-error message (wire code 11). */
 export interface ServerError {
   message: string
+}
+
+/**
+ * Split. One split event of a symbol.
+ *
+ * A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` `SD`. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` `CONSD`.
+ */
+export interface Split {
+  effectiveDate: number
+  beforeShares: number
+  afterShares: number
+  splitRatio: number
+  eventCode: string
+}
+
+/**
+ * Resolve a `Split` history response's wire header names to the schema
+ * columns it carried, in schema order. Feed the result to
+ * `splitToArrowIpcProjected` for a terminal-exact columnar export. Mirrors the
+ * C ABI `thetadatadx_<tick>_present_columns` producer and Python's
+ * `<TickName>List.columns`.
+ */
+export declare function splitPresentColumns(headers: Array<string>): Array<string>
+
+/**
+ * Serialise a hand-built `Split` row vector to a full-schema Arrow
+ * IPC stream (the `apache-arrow` wire form) carrying every column the
+ * tick type defines. For rows decoded from a history response, use
+ * `splitPresentColumns` + `splitToArrowIpcProjected` for a terminal-exact
+ * frame carrying only the wire's columns, mirroring Python's
+ * projected `<TickName>List.to_arrow()`.
+ */
+export declare function splitToArrowIpc(rows: Array<Split>): Buffer
+
+/**
+ * Serialise a `Split` history result to a projected Arrow IPC stream
+ * carrying ONLY the columns named in `presentColumns` (build it with
+ * `splitPresentColumns` from the response headers), optionally broadcasting
+ * `symbol` as the leading column, or emitting a per-row `symbols` column
+ * for a multi-symbol snapshot or a flat file (one value per row; takes precedence over
+ * `symbol`). The decode-fed sibling of
+ * `splitToArrowIpc`: same wire format, projected to the wire's exact column
+ * set, matching Python's projected `<TickName>List.to_arrow()` and the C
+ * ABI `thetadatadx_<tick>_to_arrow_ipc_projected`.
+ */
+export declare function splitToArrowIpcProjected(rows: Array<Split>, presentColumns: Array<string>, symbol?: string | undefined | null, symbols?: Array<string> | undefined | null): Buffer
+
+/**
+ * A decoded history result paired with the columns the response's wire
+ * actually carried. Returned by the `<method>WithColumns` variant so a
+ * live caller can serialize a projected Arrow-IPC frame (only the wire's
+ * columns, matching the terminal's columnar output) without hand-supplying
+ * the header list: pass `presentColumns` and `symbol` to `splitToArrowIpcProjected`.
+ */
+export interface SplitWithColumns {
+  /**
+   * The decoded rows, identical to the `Array<Tick>` the buffered
+   * method returns.
+   */
+  rows: Array<Split>
+  /**
+   * The schema-column names the response's wire carried, in schema
+   * order; the projection set for a terminal-exact Arrow frame.
+   */
+  presentColumns: Array<string>
+  /**
+   * The response's constant `symbol` (root) when the wire carried one
+   * constant across every row (option, index, and single-symbol snapshot
+   * responses), else `undefined`.
+   */
+  symbol?: string
+  /**
+   * The response's per-row `symbol` values when the wire carried a
+   * `symbol` column that varies across rows (a multi-symbol snapshot or a
+   * flat file), one
+   * value per row so each row is attributable to its underlying, else
+   * `undefined`. Pass straight to `<tick>ToArrowIpcProjected`'s `symbols`.
+   */
+  symbols?: Array<string>
 }
 
 /**

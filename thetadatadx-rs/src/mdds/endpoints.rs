@@ -14,10 +14,10 @@ use crate::error::Error;
 use crate::proto;
 
 use crate::tdbe::types::tick::{
-    CalendarDay, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
+    CalendarDay, Dividend, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
     GreeksSecondOrderTick, GreeksThirdOrderTick, IndexPriceAtTimeTick, InterestRateTick,
     IntervalQuoteTick, IvTick, MarketValueTick, OhlcTick, OpenInterestTick, OptionContract,
-    PriceTick, QuoteTick, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
+    PriceTick, QuoteTick, Split, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
     TradeGreeksImpliedVolatilityTick, TradeGreeksSecondOrderTick, TradeGreeksThirdOrderTick,
     TradeQuoteTick, TradeTick,
 };

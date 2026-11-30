@@ -89,7 +89,7 @@ let creds = Credentials::from_file("creds.txt")?;
 let client = Client::connect(&creds, DirectConfig::production()).await?;
 ```
 
-81 typed endpoints span stocks, options, indices, the market calendar, and interest rates. Each builder accepts `.await` for a buffered `Ticks<Tick>`, or `.stream(handler)` for chunk-by-chunk delivery, the right choice for multi-day backfills, where it holds peak memory flat instead of materialising the whole response.
+83 typed endpoints span stocks, options, indices, the market calendar, interest rates and corporate actions. Each builder accepts `.await` for a buffered `Ticks<Tick>`, or `.stream(handler)` for chunk-by-chunk delivery, the right choice for multi-day backfills, where it holds peak memory flat instead of materialising the whole response.
 
 ## Streaming
 

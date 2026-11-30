@@ -1,0 +1,4 @@
+200 OK
+content-type: application/json
+
+{"after_shares":[7.0,4.0],"before_shares":[1.0,1.0],"effective_date":["2014-06-09","2020-08-31"],"event_code":["SD","SD"],"split_ratio":[0.142857143,0.25]}

@@ -131,13 +131,21 @@ pub(super) fn cpp_value_type(return_type: &str) -> String {
 /// both return the `{nullptr, 0}` sentinel, and the generated method
 /// `thetadatadx_clear_error()`s before the FFI call so a stale error isn't
 /// misattributed. The template frees the FFI allocation on every exit path.
-/// `StringList`/`OptionContracts` return types take their own early-return
-/// path in the emitter and never reach this converter.
+/// A flat row is copied as it is; an `#[owned]` row, whose C mirror points at
+/// strings freed with the array, is deep-copied by its hand-written
+/// `detail::<row>_array_to_vector`. The `StringList` return type takes its own
+/// early-return path in the emitter and never reaches this converter.
 pub(super) fn cpp_converter_expr(return_type: &str) -> String {
-    let tick = tick_for_collection(return_type).name;
+    let tick = tick_for_collection(return_type);
+    let snake = tick.name.to_snake_case();
+    let convert = if tick.layout.is_some() {
+        "[](auto a){ return detail::to_vector(a.data, a.len); }".to_string()
+    } else {
+        format!("detail::{snake}_array_to_vector")
+    };
     format!(
-        "return detail::check_tick_array<{tick}>(arr, [](auto a){{ return detail::to_vector(a.data, a.len); }}, thetadatadx_{}_array_free);",
-        tick.to_snake_case()
+        "return detail::check_tick_array<{}>(arr, {convert}, thetadatadx_{snake}_array_free);",
+        tick.name
     )
 }
 

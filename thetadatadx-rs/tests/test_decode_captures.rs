@@ -21,7 +21,9 @@ use std::fs;
 use serde::Deserialize;
 use thetadatadx::decode::{self, DecodeError};
 use thetadatadx::wire as proto;
-use thetadatadx::{CalendarDay, EodTick, GreeksAllTick, OhlcTick, TradeQuoteTick, TradeTick};
+use thetadatadx::{
+    CalendarDay, Dividend, EodTick, GreeksAllTick, OhlcTick, Split, TradeQuoteTick, TradeTick,
+};
 
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
@@ -51,6 +53,12 @@ fn meta_float(meta: &toml::Value, key: &str) -> f64 {
                 .map(|n| n as f64)
         })
         .unwrap_or_else(|| panic!("meta key {key} not a float"))
+}
+
+fn meta_str<'a>(meta: &'a toml::Value, key: &str) -> &'a str {
+    meta.get(key)
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("meta key {key} not a string"))
 }
 
 fn meta_str_array(meta: &toml::Value, key: &str) -> Vec<String> {
@@ -397,6 +405,115 @@ fn decode_captures_calendar_open_today() {
     );
     assert_eq!(first.status as i64, meta_int(&meta, "first_row_status"));
     assert_eq!(first.date as i64, meta_int(&meta, "first_row_date"));
+}
+
+/// The dividend wire carries three cell shapes no other row has: dates as
+/// `YYYY-MM-DD` text, which decode to `YYYYMMDD`; `is_component` as a boolean
+/// cell; and a null `amount` for a dividend the source states no amount for,
+/// which must stay absent rather than read as a payment of zero. Any other
+/// cell in the boolean column is refused, never read as `false`.
+#[test]
+fn decode_captures_corporate_action_dividend() {
+    let endpoint = "corporate_action_dividend";
+    let meta = load_meta(endpoint);
+    let mut response = load_response(endpoint);
+    let mut table = decode::decode_data_table(&mut response).expect("decode_data_table");
+
+    assert_headers(&meta, &table);
+    assert_row_count(&meta, table.data_table.len());
+
+    let rows: Vec<Dividend> = decode::parse_dividends(&table).expect("parse_dividends");
+    assert_eq!(rows.len(), table.data_table.len());
+
+    let first = rows.first().unwrap();
+    assert!(first.has_announcement_date);
+    for (field, got) in [
+        ("announcement_date", first.announcement_date),
+        ("ex_dividend_date", first.ex_dividend_date),
+        ("record_date", first.record_date),
+        ("payment_date", first.payment_date),
+    ] {
+        assert_eq!(
+            i64::from(got),
+            meta_int(&meta, &format!("first_row_{field}")),
+            "{field}"
+        );
+    }
+    assert!(first.has_amount);
+    assert_f64_eq(
+        "amount",
+        first.amount,
+        meta_float(&meta, "first_row_amount"),
+    );
+    assert_eq!(first.event_code, meta_str(&meta, "first_row_event_code"));
+    assert_eq!(
+        first.distribution_type,
+        meta_str(&meta, "first_row_distribution_type")
+    );
+    assert!(!first.is_component);
+
+    let index = |key| usize::try_from(meta_int(&meta, key)).expect("row index fits in usize");
+    assert!(rows[index("component_row")].is_component);
+    let no_amount = &rows[index("no_amount_row")];
+    assert!(
+        !no_amount.has_amount,
+        "a null amount must be absent, not a payment of {}",
+        no_amount.amount
+    );
+
+    let is_component = table
+        .headers
+        .iter()
+        .position(|h| h == "is_component")
+        .unwrap();
+    table.data_table[0].values[is_component] = proto::DataValue {
+        data_type: Some(proto::data_value::DataType::Number(0)),
+    };
+    match decode::parse_dividends(&table) {
+        Err(DecodeError::ColumnTypeMismatch {
+            header, observed, ..
+        }) => {
+            assert_eq!(header, "is_component");
+            assert_eq!(observed, "Number");
+        }
+        other => panic!("expected ColumnTypeMismatch on is_component, got {other:?}"),
+    }
+}
+
+#[test]
+fn decode_captures_corporate_action_split() {
+    let endpoint = "corporate_action_split";
+    let meta = load_meta(endpoint);
+    let mut response = load_response(endpoint);
+    let table = decode::decode_data_table(&mut response).expect("decode_data_table");
+
+    assert_headers(&meta, &table);
+    assert_row_count(&meta, table.data_table.len());
+
+    let rows: Vec<Split> = decode::parse_splits(&table).expect("parse_splits");
+    assert_eq!(rows.len(), table.data_table.len());
+
+    let first = rows.first().unwrap();
+    assert_eq!(
+        i64::from(first.effective_date),
+        meta_int(&meta, "first_row_effective_date")
+    );
+    assert_f64_eq(
+        "before_shares",
+        first.before_shares,
+        meta_float(&meta, "first_row_before_shares"),
+    );
+    assert_f64_eq(
+        "after_shares",
+        first.after_shares,
+        meta_float(&meta, "first_row_after_shares"),
+    );
+    assert_f64_eq(
+        "split_ratio",
+        first.split_ratio,
+        meta_float(&meta, "first_row_split_ratio"),
+    );
+    assert_eq!(first.event_code, meta_str(&meta, "first_row_event_code"));
 }
 
 // ────────────────────────────────────────────────────────────────────────────

@@ -37,7 +37,7 @@ Credentials accept either an API key or an email/password pair. `thetadatadx_cre
 
 ### Market data (via ThetaDataDxMarketDataClient or ThetaDataDxClient)
 
-Every market-data endpoint is available as `thetadatadx_stock_*`, `thetadatadx_option_*`, `thetadatadx_index_*`, `thetadatadx_calendar_*`, `thetadatadx_interest_rate_*` functions. Each takes a `*const ThetaDataDxMarketDataClient` handle and returns a typed `#[repr(C)]` struct array (e.g. `ThetaDataDxEodTickArray`, `ThetaDataDxOhlcTickArray`). Callers must free with the corresponding `thetadatadx_*_array_free` function. List endpoints return `ThetaDataDxStringArray` (freed with `thetadatadx_string_array_free`).
+Every market-data endpoint is available as `thetadatadx_stock_*`, `thetadatadx_option_*`, `thetadatadx_index_*`, `thetadatadx_calendar_*`, `thetadatadx_interest_rate_*` and `thetadatadx_corporate_action_*` functions. Each takes a `*const ThetaDataDxMarketDataClient` handle and returns a typed `#[repr(C)]` struct array (e.g. `ThetaDataDxEodTickArray`, `ThetaDataDxOhlcTickArray`). Callers must free with the corresponding `thetadatadx_*_array_free` function. List endpoints return `ThetaDataDxStringArray` (freed with `thetadatadx_string_array_free`). Option contracts, dividends and splits carry strings, so their arrays (`ThetaDataDxOptionContractArray`, `ThetaDataDxDividendArray`, `ThetaDataDxSplitArray`) free those strings with the array.
 
 `thetadatadx_client_market_data()` returns a borrowed `*const ThetaDataDxMarketDataClient` from a unified handle - same session, no double auth.
 

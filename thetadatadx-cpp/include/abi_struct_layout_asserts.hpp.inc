@@ -32,6 +32,50 @@ static_assert(offsetof(ThetaDataDxOptionContractArray, len) == 8,
 static_assert(sizeof(ThetaDataDxOptionContractArray) == 16,
               "ThetaDataDxOptionContractArray total size drifted from Rust");
 
+// ── ThetaDataDxDividend (thetadatadx-ffi/src/types.rs) ──
+// announcement_date @0, has_announcement_date @4, ex_dividend_date @8,
+// record_date @12, payment_date @16, 4-byte pad, amount @24, has_amount @32,
+// 7-byte pad, event_code @40, is_component @48, 7-byte pad,
+// distribution_type @56 → 64 bytes.
+static_assert(offsetof(ThetaDataDxDividend, announcement_date) == 0,
+              "ThetaDataDxDividend::announcement_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, has_announcement_date) == 4,
+              "ThetaDataDxDividend::has_announcement_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, ex_dividend_date) == 8,
+              "ThetaDataDxDividend::ex_dividend_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, record_date) == 12,
+              "ThetaDataDxDividend::record_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, payment_date) == 16,
+              "ThetaDataDxDividend::payment_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, amount) == 24,
+              "ThetaDataDxDividend::amount offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, has_amount) == 32,
+              "ThetaDataDxDividend::has_amount offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, event_code) == 40,
+              "ThetaDataDxDividend::event_code offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, is_component) == 48,
+              "ThetaDataDxDividend::is_component offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxDividend, distribution_type) == 56,
+              "ThetaDataDxDividend::distribution_type offset drifted from Rust");
+static_assert(sizeof(ThetaDataDxDividend) == 64,
+              "ThetaDataDxDividend total size drifted from Rust");
+
+// ── ThetaDataDxSplit (thetadatadx-ffi/src/types.rs) ──
+// effective_date @0, 4-byte pad, before_shares @8, after_shares @16,
+// split_ratio @24, event_code @32 → 40 bytes.
+static_assert(offsetof(ThetaDataDxSplit, effective_date) == 0,
+              "ThetaDataDxSplit::effective_date offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxSplit, before_shares) == 8,
+              "ThetaDataDxSplit::before_shares offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxSplit, after_shares) == 16,
+              "ThetaDataDxSplit::after_shares offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxSplit, split_ratio) == 24,
+              "ThetaDataDxSplit::split_ratio offset drifted from Rust");
+static_assert(offsetof(ThetaDataDxSplit, event_code) == 32,
+              "ThetaDataDxSplit::event_code offset drifted from Rust");
+static_assert(sizeof(ThetaDataDxSplit) == 40,
+              "ThetaDataDxSplit total size drifted from Rust");
+
 // ── ThetaDataDxStringArray (thetadatadx-ffi/src/types.rs) ──
 static_assert(offsetof(ThetaDataDxStringArray, data) == 0,
               "ThetaDataDxStringArray::data offset drifted from Rust");

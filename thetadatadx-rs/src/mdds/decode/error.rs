@@ -155,6 +155,7 @@ pub(crate) fn observed_name(dt: Option<&proto::data_value::DataType>) -> &'stati
         Some(proto::data_value::DataType::Price(_)) => "Price",
         Some(proto::data_value::DataType::Timestamp(_)) => "Timestamp",
         Some(proto::data_value::DataType::NullValue(_)) => "NullValue",
+        Some(proto::data_value::DataType::Boolean(_)) => "Boolean",
         None => "Unset",
     }
 }

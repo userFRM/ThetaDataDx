@@ -63,7 +63,7 @@ pub struct ZonedDateTime {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DataValue {
     /// Typed payload of the cell; exactly one variant is populated.
-    #[prost(oneof = "data_value::DataType", tags = "1, 2, 3, 4, 5")]
+    #[prost(oneof = "data_value::DataType", tags = "1, 2, 3, 4, 5, 6")]
     pub data_type: ::core::option::Option<data_value::DataType>,
 }
 /// Nested message and enum types in `DataValue`.
@@ -86,6 +86,9 @@ pub mod data_value {
         /// Cell holding an explicit null.
         #[prost(enumeration = "::prost_types::NullValue", tag = "5")]
         NullValue(i32),
+        /// Cell holding a boolean.
+        #[prost(bool, tag = "6")]
+        Boolean(bool),
     }
 }
 /// Ordered row of typed cells.
@@ -2269,6 +2272,38 @@ pub struct InterestRateHistoryEodRequest {
     #[prost(message, optional, tag = "2")]
     pub params: ::core::option::Option<InterestRateHistoryEodRequestQuery>,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CorporateActionDividendRequestQuery {
+    #[prost(string, tag = "1")]
+    pub symbol: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub start_date: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub end_date: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CorporateActionDividendRequest {
+    #[prost(message, optional, tag = "1")]
+    pub query_info: ::core::option::Option<QueryInfo>,
+    #[prost(message, optional, tag = "2")]
+    pub params: ::core::option::Option<CorporateActionDividendRequestQuery>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CorporateActionSplitRequestQuery {
+    #[prost(string, tag = "1")]
+    pub symbol: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub start_date: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub end_date: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CorporateActionSplitRequest {
+    #[prost(message, optional, tag = "1")]
+    pub query_info: ::core::option::Option<QueryInfo>,
+    #[prost(message, optional, tag = "2")]
+    pub params: ::core::option::Option<CorporateActionSplitRequestQuery>,
+}
 /// Time zone in which a wire timestamp is expressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -4079,6 +4114,48 @@ pub mod beta_theta_terminal {
                 super::InterestRateHistoryEodRequest,
                 super::ResponseData,
             >("/BetaEndpoints.BetaThetaTerminal/GetInterestRateHistoryEod", req)
+            .await
+    }
+    ///
+    /// gRPC method: `/BetaEndpoints.BetaThetaTerminal/GetCorporateActionDividend`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`crate::grpc::ChannelError`] when the RPC fails to open
+    /// or the server's response head is malformed.
+    pub async fn get_corporate_action_dividend(
+        channel: &crate::grpc::Channel,
+        req: super::CorporateActionDividendRequest,
+    ) -> Result<
+        crate::grpc::ServerStreaming<super::ResponseData>,
+        crate::grpc::ChannelError,
+    > {
+        channel
+            .server_streaming::<
+                super::CorporateActionDividendRequest,
+                super::ResponseData,
+            >("/BetaEndpoints.BetaThetaTerminal/GetCorporateActionDividend", req)
+            .await
+    }
+    ///
+    /// gRPC method: `/BetaEndpoints.BetaThetaTerminal/GetCorporateActionSplit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`crate::grpc::ChannelError`] when the RPC fails to open
+    /// or the server's response head is malformed.
+    pub async fn get_corporate_action_split(
+        channel: &crate::grpc::Channel,
+        req: super::CorporateActionSplitRequest,
+    ) -> Result<
+        crate::grpc::ServerStreaming<super::ResponseData>,
+        crate::grpc::ChannelError,
+    > {
+        channel
+            .server_streaming::<
+                super::CorporateActionSplitRequest,
+                super::ResponseData,
+            >("/BetaEndpoints.BetaThetaTerminal/GetCorporateActionSplit", req)
             .await
     }
 }

@@ -412,10 +412,10 @@ pub use flatfiles::FlatFileFormat;
 pub use crate::columns::{ColumnPresence, Ticks, WireColumns};
 
 pub use crate::tdbe::types::tick::{
-    CalendarDay, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
+    CalendarDay, Dividend, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
     GreeksSecondOrderTick, GreeksThirdOrderTick, IndexPriceAtTimeTick, InterestRateTick,
     IntervalQuoteTick, IvTick, MarketValueTick, OhlcTick, OpenInterestTick, OptionContract,
-    PriceTick, QuoteTick, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
+    PriceTick, QuoteTick, Split, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
     TradeGreeksImpliedVolatilityTick, TradeGreeksSecondOrderTick, TradeGreeksThirdOrderTick,
     TradeQuoteTick, TradeTick,
 };

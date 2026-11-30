@@ -111,7 +111,7 @@ pub trait TicksArrowExt {
 // the matching impls without pulling the other dependency.
 
 #[cfg(feature = "arrow")]
-use arrow_array::{ArrayRef, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
 #[cfg(feature = "arrow")]
 use arrow_array::{RecordBatch, RecordBatchOptions};
 #[cfg(feature = "arrow")]
@@ -319,6 +319,7 @@ macro_rules! tick_frame {
     (@elem i64 []) => { i64 };
     (@elem eod_num64 []) => { i64 };
     (@elem f64 []) => { f64 };
+    (@elem bool []) => { bool };
     (@elem price []) => { f64 };
     (@elem eod_price []) => { f64 };
     (@elem String []) => { String };
@@ -335,6 +336,7 @@ macro_rules! tick_frame {
     (@datatype i64) => { DataType::Int64 };
     (@datatype eod_num64) => { DataType::Int64 };
     (@datatype f64) => { DataType::Float64 };
+    (@datatype bool) => { DataType::Boolean };
     (@datatype price) => { DataType::Float64 };
     (@datatype eod_price) => { DataType::Float64 };
     (@datatype String) => { DataType::Utf8 };
@@ -347,6 +349,7 @@ macro_rules! tick_frame {
     (@array i64 $col:ident) => { Arc::new(Int64Array::from($col)) as ArrayRef };
     (@array eod_num64 $col:ident) => { Arc::new(Int64Array::from($col)) as ArrayRef };
     (@array f64 $col:ident) => { Arc::new(Float64Array::from($col)) as ArrayRef };
+    (@array bool $col:ident) => { Arc::new(BooleanArray::from($col)) as ArrayRef };
     (@array price $col:ident) => { Arc::new(Float64Array::from($col)) as ArrayRef };
     (@array eod_price $col:ident) => { Arc::new(Float64Array::from($col)) as ArrayRef };
     (@array String $col:ident) => { Arc::new(StringArray::from($col)) as ArrayRef };
