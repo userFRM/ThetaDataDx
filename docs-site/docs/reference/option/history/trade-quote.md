@@ -51,7 +51,7 @@ Fetch combined trade + quote ticks for an option contract.
 | `strike_range` | int | no | - | Strike range filter |
 | `start_date` | date | no | - | Start date YYYYMMDD |
 | `end_date` | date | no | - | End date YYYYMMDD |
-| `use_time_based_trade_quote` | bool | no | `true` | Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted. |
+| `use_time_based_trade_quote` | bool | no | `false` | Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted. |
 | `timeout_ms` | int | no | - | Per-request deadline in milliseconds. 0 means no deadline. |
 
 ## Response

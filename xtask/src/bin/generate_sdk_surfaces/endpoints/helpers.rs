@@ -9,6 +9,7 @@
 
 use heck::ToUpperCamelCase;
 
+use super::super::ticks::table::tick_for_collection;
 use super::table::GeneratedEndpoint;
 
 // ───────────────────────── Param classification ────────────────────────────
@@ -42,17 +43,16 @@ pub(super) fn endpoint_streams(endpoint: &GeneratedEndpoint) -> bool {
 /// Narrows [`endpoint_streams`] by the constraint the zero-copy chunk
 /// callback imposes: the per-chunk pointer is the SAME flat `#[repr(C)]` tick
 /// the buffered tick array exposes, so the C side reinterprets it with no
-/// re-marshaling. `OptionContracts` is the lone streaming return type whose
-/// core row carries an owned `String` (the contract symbol) — its FFI
-/// representation (`ThetaDataDxOptionContract`, a `*const c_char` symbol) is a
+/// re-marshaling. An `#[owned]` row (`OptionContract`, `Dividend`, `Split`)
+/// carries `String`s, so its FFI representation (`*const c_char` fields) is a
 /// distinct layout the buffered path marshals row-by-row. That per-row
 /// `CString` allocation is exactly the heap traffic the streaming path exists
 /// to avoid, and it has no stable lifetime inside a borrowed-slice callback,
-/// so the contract-discovery endpoint keeps its buffered C-ABI form only. The
-/// managed bindings (Python / TypeScript) marshal per row in GC'd memory and
-/// stream it regardless.
+/// so those endpoints keep their buffered C-ABI form only. The managed
+/// bindings (Python / TypeScript) marshal per row in GC'd memory and stream
+/// them regardless.
 pub(super) fn endpoint_streams_repr_c_ticks(endpoint: &GeneratedEndpoint) -> bool {
-    endpoint_streams(endpoint) && endpoint.return_type != "OptionContracts"
+    endpoint_streams(endpoint) && tick_for_collection(endpoint.return_type).layout.is_some()
 }
 
 // ───────────────────────── Docstring composition ───────────────────────────

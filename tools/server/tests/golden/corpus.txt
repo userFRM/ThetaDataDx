@@ -107,3 +107,8 @@ calendar_year calendar_year year=2024
 
 # Interest rate
 interest_rate_history_eod interest_rate_history_eod symbol=SOFR&start_date=20240610&end_date=20240614
+
+# Corporate action
+# A range holding component rows and a dividend with no stated amount.
+corporate_action_dividend corporate_action_dividend symbol=SGOV&start_date=20200101&end_date=20210331
+corporate_action_split corporate_action_split symbol=AAPL&start_date=20140101&end_date=20251231

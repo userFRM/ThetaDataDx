@@ -240,8 +240,10 @@ macro_rules! ffi_endpoint {
         }
     };
     (@stream buffered $($rest:tt)*) => {};
-    // A contract row owns its symbol string, so it has no flat chunk layout.
+    // A row that owns a string has no flat chunk layout.
     (@stream chunked OptionContract $($rest:tt)*) => {};
+    (@stream chunked Dividend $($rest:tt)*) => {};
+    (@stream chunked Split $($rest:tt)*) => {};
     (@stream chunked $item:ident [$({ $kind:ident $p:ident $a:ident [$($ty:tt)*] [$($len:ident)?] })*] $name:ident $desc:literal) => {
         thetadatadx::__paste! {
             #[doc = $desc]

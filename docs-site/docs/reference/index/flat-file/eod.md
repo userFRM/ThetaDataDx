@@ -14,6 +14,10 @@ const cfg = {
   optional: [],
   print: ["date", "open", "close", "volume"],
   returns: "EodTick",
+  sample: [
+    {"ask":"0.0","ask_condition":0,"ask_exchange":0,"ask_size":0,"bid":"0.0","bid_condition":0,"bid_exchange":0,"bid_size":0,"close":"7600.5","count":0,"date":20260803,"high":"7610.04","low":"7504.78","ms_of_day":62113464,"ms_of_day2":57915000,"open":"7504.78","root":"SPX","volume":0},
+    {"ask":"0.0","ask_condition":0,"ask_exchange":0,"ask_size":0,"bid":"0.0","bid_condition":0,"bid_exchange":0,"bid_size":0,"close":"15.86","count":0,"date":20260803,"high":"16.3","low":"15.54","ms_of_day":62113464,"ms_of_day2":58456000,"open":"16.03","root":"VIX","volume":0},
+  ],
 }
 </script>
 

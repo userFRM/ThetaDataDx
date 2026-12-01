@@ -234,7 +234,7 @@ client.market_data().option_flat_file_trade_quote_to_path("20260428", "trade_quo
 
 ## Endpoint coverage
 
-81 typed endpoints across stocks, options, indices, the market calendar, and interest rates, plus real-time streaming.
+83 typed endpoints across stocks, options, indices, the market calendar, interest rates and corporate actions, plus real-time streaming.
 
 | Category | Endpoints | Examples |
 |---|---|---|
@@ -243,6 +243,7 @@ client.market_data().option_flat_file_trade_quote_to_path("20260428", "trade_quo
 | Index | 10 | EOD, OHLC, price, snapshots, flat files |
 | Calendar | 3 | Market open/close, holidays, early closes |
 | Interest rate | 1 | EOD rate history |
+| Corporate action | 2 | Dividends, splits |
 
 Every market-data endpoint is a method on `thetadatadx::MarketDataClient`. All prices (`open`, `high`, `low`, `close`, `bid`, `ask`, `price`, `strike`) are `double`, decoded during parsing. On option rows the server fills `expiration`, `strike`, and `right`, for single-contract and wildcard queries alike; a field the response does not carry is `0`. The full method list lives in [`thetadatadx.hpp`](include/thetadatadx.hpp) and the [API reference](https://userfrm.github.io/ThetaDataDx/reference/).
 

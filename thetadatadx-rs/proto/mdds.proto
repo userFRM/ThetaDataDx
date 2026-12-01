@@ -71,6 +71,8 @@ message DataValue {
     ZonedDateTime timestamp = 4;
     // Cell holding an explicit null.
     google.protobuf.NullValue null_value = 5;
+    // Cell holding a boolean.
+    bool boolean = 6;
   }
 }
 
@@ -1425,6 +1427,28 @@ message InterestRateHistoryEodRequest {
   InterestRateHistoryEodRequestQuery params = 2;
 }
 
+message CorporateActionDividendRequestQuery {
+  string symbol = 1;
+  string start_date = 2;
+  string end_date = 3;
+}
+
+message CorporateActionDividendRequest {
+  QueryInfo query_info = 1;
+  CorporateActionDividendRequestQuery params = 2;
+}
+
+message CorporateActionSplitRequestQuery {
+  string symbol = 1;
+  string start_date = 2;
+  string end_date = 3;
+}
+
+message CorporateActionSplitRequest {
+  QueryInfo query_info = 1;
+  CorporateActionSplitRequestQuery params = 2;
+}
+
 
 service BetaThetaTerminal {
 
@@ -1590,5 +1614,9 @@ service BetaThetaTerminal {
   rpc GetCalendarYear (CalendarYearRequest) returns (stream ResponseData);
 
   rpc GetInterestRateHistoryEod (InterestRateHistoryEodRequest) returns (stream ResponseData);
+
+  rpc GetCorporateActionDividend (CorporateActionDividendRequest) returns (stream ResponseData);
+
+  rpc GetCorporateActionSplit (CorporateActionSplitRequest) returns (stream ResponseData);
 
 }

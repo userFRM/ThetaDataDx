@@ -119,5 +119,9 @@
   ]},
   { "text": "Interest Rate", "collapsed": true, "items": [
     { "text": "EOD", "link": "/reference/rate/history/eod" }
+  ]},
+  { "text": "Corporate Action", "collapsed": true, "items": [
+    { "text": "Dividend", "link": "/reference/corporate-action/dividend" },
+    { "text": "Split", "link": "/reference/corporate-action/split" }
   ]}
 ]

@@ -15,7 +15,7 @@ const cfg = {
   print: ["date", "speed", "zomma", "color"],
   returns: "GreeksThirdOrderTick",
   sample: [
-    {"ask":23.55,"bid":22.8,"color":-0.0116,"implied_vol":0.2672,"iv_error":0.0,"speed":0.0,"timestamp":"2026-09-15T15:59:59.924","ultima":-44.6273,"underlying_price":331.6,"underlying_timestamp":"2026-09-15T16:19:35.981","zomma":-0.0284},
+    {"ask":23.55,"bid":22.8,"color":-0.0116,"implied_vol":0.2672,"implied_vol_source":"own_quote","iv_error":0.0,"speed":0.0,"timestamp":"2026-09-15T15:59:59.924","ultima":-44.6273,"underlying_price":331.6,"underlying_timestamp":"2026-09-15T16:19:35.981","zomma":-0.0284},
   ],
 }
 </script>

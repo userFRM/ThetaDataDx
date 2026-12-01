@@ -207,28 +207,9 @@ std::vector<OptionContract> MarketDataClient::option_list_contracts(const std::s
     detail::FfiEndpointRequestOptions ffi_options(options);
     thetadatadx_clear_error();
     ThetaDataDxColumnPresence presence_raw{nullptr, 0};
-    ThetaDataDxOptionContractArray arr = thetadatadx_option_list_contracts_with_options(market_data_handle(), request_type.c_str(), date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    auto arr = thetadatadx_option_list_contracts_with_options(market_data_handle(), request_type.c_str(), date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
     if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
-    {
-        const std::string err = detail::last_ffi_error_raw();
-        if (!err.empty()) {
-            const int32_t code = thetadatadx_last_error_code();
-            thetadatadx_option_contract_array_free(arr);
-            detail::throw_for_code(code, err);
-        }
-    }
-    std::vector<OptionContract> result;
-    result.reserve(arr.len);
-    for (size_t i = 0; i < arr.len; ++i) {
-        OptionContract c;
-        c.symbol = arr.data[i].symbol ? std::string(arr.data[i].symbol) : "";
-        c.expiration = arr.data[i].expiration;
-        c.strike = arr.data[i].strike;
-        c.right = static_cast<char>(arr.data[i].right);
-        result.push_back(std::move(c));
-    }
-    thetadatadx_option_contract_array_free(arr);
-    return result;
+    return detail::check_tick_array<OptionContract>(arr, detail::option_contract_array_to_vector, thetadatadx_option_contract_array_free);
 }
 
 std::vector<OhlcTick> MarketDataClient::option_snapshot_ohlc(const std::string& symbol, const std::string& expiration, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
@@ -815,6 +796,24 @@ std::vector<InterestRateTick> MarketDataClient::interest_rate_history_eod(const 
     return detail::check_tick_array<InterestRateTick>(arr, [](auto a){ return detail::to_vector(a.data, a.len); }, thetadatadx_interest_rate_tick_array_free);
 }
 
+std::vector<Dividend> MarketDataClient::corporate_action_dividend(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
+    detail::FfiEndpointRequestOptions ffi_options(options);
+    thetadatadx_clear_error();
+    ThetaDataDxColumnPresence presence_raw{nullptr, 0};
+    auto arr = thetadatadx_corporate_action_dividend_with_options(market_data_handle(), symbol.c_str(), start_date.c_str(), end_date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
+    return detail::check_tick_array<Dividend>(arr, detail::dividend_array_to_vector, thetadatadx_dividend_array_free);
+}
+
+std::vector<Split> MarketDataClient::corporate_action_split(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
+    detail::FfiEndpointRequestOptions ffi_options(options);
+    thetadatadx_clear_error();
+    ThetaDataDxColumnPresence presence_raw{nullptr, 0};
+    auto arr = thetadatadx_corporate_action_split_with_options(market_data_handle(), symbol.c_str(), start_date.c_str(), end_date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
+    return detail::check_tick_array<Split>(arr, detail::split_array_to_vector, thetadatadx_split_array_free);
+}
+
 std::vector<std::string> MarketData::stock_list_symbols(const EndpointRequestOptions& options) const {
     detail::FfiEndpointRequestOptions ffi_options(options);
     thetadatadx_clear_error();
@@ -1022,28 +1021,9 @@ std::vector<OptionContract> MarketData::option_list_contracts(const std::string&
     detail::FfiEndpointRequestOptions ffi_options(options);
     thetadatadx_clear_error();
     ThetaDataDxColumnPresence presence_raw{nullptr, 0};
-    ThetaDataDxOptionContractArray arr = thetadatadx_option_list_contracts_with_options(market_data_handle(), request_type.c_str(), date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    auto arr = thetadatadx_option_list_contracts_with_options(market_data_handle(), request_type.c_str(), date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
     if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
-    {
-        const std::string err = detail::last_ffi_error_raw();
-        if (!err.empty()) {
-            const int32_t code = thetadatadx_last_error_code();
-            thetadatadx_option_contract_array_free(arr);
-            detail::throw_for_code(code, err);
-        }
-    }
-    std::vector<OptionContract> result;
-    result.reserve(arr.len);
-    for (size_t i = 0; i < arr.len; ++i) {
-        OptionContract c;
-        c.symbol = arr.data[i].symbol ? std::string(arr.data[i].symbol) : "";
-        c.expiration = arr.data[i].expiration;
-        c.strike = arr.data[i].strike;
-        c.right = static_cast<char>(arr.data[i].right);
-        result.push_back(std::move(c));
-    }
-    thetadatadx_option_contract_array_free(arr);
-    return result;
+    return detail::check_tick_array<OptionContract>(arr, detail::option_contract_array_to_vector, thetadatadx_option_contract_array_free);
 }
 
 std::vector<OhlcTick> MarketData::option_snapshot_ohlc(const std::string& symbol, const std::string& expiration, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
@@ -1628,5 +1608,23 @@ std::vector<InterestRateTick> MarketData::interest_rate_history_eod(const std::s
     auto arr = thetadatadx_interest_rate_history_eod_with_options(market_data_handle(), symbol.c_str(), start_date.c_str(), end_date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
     if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
     return detail::check_tick_array<InterestRateTick>(arr, [](auto a){ return detail::to_vector(a.data, a.len); }, thetadatadx_interest_rate_tick_array_free);
+}
+
+std::vector<Dividend> MarketData::corporate_action_dividend(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
+    detail::FfiEndpointRequestOptions ffi_options(options);
+    thetadatadx_clear_error();
+    ThetaDataDxColumnPresence presence_raw{nullptr, 0};
+    auto arr = thetadatadx_corporate_action_dividend_with_options(market_data_handle(), symbol.c_str(), start_date.c_str(), end_date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
+    return detail::check_tick_array<Dividend>(arr, detail::dividend_array_to_vector, thetadatadx_dividend_array_free);
+}
+
+std::vector<Split> MarketData::corporate_action_split(const std::string& symbol, const std::string& start_date, const std::string& end_date, const EndpointRequestOptions& options, ColumnPresence* out_columns) const {
+    detail::FfiEndpointRequestOptions ffi_options(options);
+    thetadatadx_clear_error();
+    ThetaDataDxColumnPresence presence_raw{nullptr, 0};
+    auto arr = thetadatadx_corporate_action_split_with_options(market_data_handle(), symbol.c_str(), start_date.c_str(), end_date.c_str(), &ffi_options.raw, out_columns ? &presence_raw : nullptr);
+    if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }
+    return detail::check_tick_array<Split>(arr, detail::split_array_to_vector, thetadatadx_split_array_free);
 }
 

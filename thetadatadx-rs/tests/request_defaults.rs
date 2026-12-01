@@ -2,8 +2,8 @@
 //!
 //! Several parameters are optional on the vendor's query messages, yet the
 //! terminal fills a value in on every request: 101 `binomial_steps`,
-//! `perf_boost_intraday = false`, `current_day_only = false`,
-//! `option_use_nbbo = true`, `use_time_based_trade_quote = true` and
+//! `perf_boost_intraday = true`, `current_day_only = false`,
+//! `option_use_nbbo = true`, `use_time_based_trade_quote = false` and
 //! `implied_vol_method = "own_quote"`. An
 //! omitted field is therefore not the same request the terminal makes, and
 //! the difference is invisible to the caller: the server applies whatever
@@ -141,18 +141,18 @@ async fn optional_parameters_carry_the_terminal_defaults_or_the_callers_values()
         .await;
     let query: BinomialTradeGreeksQuery = sent_query(&captured);
     assert_eq!(query.binomial_steps, Some(101));
-    assert_eq!(query.perf_boost_intraday, Some(false));
+    assert_eq!(query.perf_boost_intraday, Some(true));
 
     // Both set: the caller's values instead.
     let (_mock, client, captured) = client_capturing_request().await;
     let _ = client
         .option_history_binomial_trade_greeks_all("SPY", "20250321")
         .binomial_steps(51)
-        .perf_boost_intraday(true)
+        .perf_boost_intraday(false)
         .await;
     let query: BinomialTradeGreeksQuery = sent_query(&captured);
     assert_eq!(query.binomial_steps, Some(51));
-    assert_eq!(query.perf_boost_intraday, Some(true));
+    assert_eq!(query.perf_boost_intraday, Some(false));
 
     // The non-binomial trade greeks route carries the same flag.
     let (_mock, client, captured) = client_capturing_request().await;
@@ -160,7 +160,7 @@ async fn optional_parameters_carry_the_terminal_defaults_or_the_callers_values()
         .option_history_trade_greeks_all("SPY", "20250321")
         .await;
     let query: TradeGreeksQuery = sent_query(&captured);
-    assert_eq!(query.perf_boost_intraday, Some(false));
+    assert_eq!(query.perf_boost_intraday, Some(true));
 
     // current_day_only on a snapshot route, unset and then set.
     let (_mock, client, captured) = client_capturing_request().await;
@@ -207,7 +207,7 @@ async fn optional_parameters_carry_the_terminal_defaults_or_the_callers_values()
         .date("20250303")
         .await;
     let query: StockHistoryTradeQuoteQuery = sent_query(&captured);
-    assert_eq!(query.use_time_based_trade_quote, Some(true));
+    assert_eq!(query.use_time_based_trade_quote, Some(false));
 
     // On a binomial Greeks route the terminal always sends implied_vol_method,
     // and exercise_style only when set, leaving the server to pick the style

@@ -868,6 +868,232 @@ pub unsafe extern "C" fn thetadatadx_option_contract_array_free(
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+//  Dividend and Split FFI types (String fields require special handling)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// FFI-safe dividend event.
+///
+/// `event_code` and `distribution_type` are heap-allocated C strings, freed
+/// when the array is freed.
+#[repr(C)]
+pub struct ThetaDataDxDividend {
+    /// Declaration date as a `YYYYMMDD` integer; 0 when `has_announcement_date` is false.
+    pub announcement_date: i32,
+    /// False while the dividend is pending and the vendor sent no declaration date.
+    pub has_announcement_date: bool,
+    /// Ex-dividend date as a `YYYYMMDD` integer.
+    pub ex_dividend_date: i32,
+    /// Shareholder-of-record date as a `YYYYMMDD` integer.
+    pub record_date: i32,
+    /// Payment date as a `YYYYMMDD` integer.
+    pub payment_date: i32,
+    /// Per-share amount in USD; 0.0 when `has_amount` is false.
+    pub amount: f64,
+    /// False when the source states no amount, which is not a payment of zero.
+    pub has_amount: bool,
+    /// Heap-allocated NUL-terminated dividend type code. Freed with the array.
+    pub event_code: *const c_char,
+    /// True when the row is one part of a payment broken out by tax character.
+    pub is_component: bool,
+    /// Heap-allocated NUL-terminated distribution type code. Freed with the array.
+    pub distribution_type: *const c_char,
+}
+
+// Layout drift-guard: pin the LP64 `#[repr(C)]` size + alignment on the
+// Rust side, matching `abi_struct_layout_asserts.hpp.inc`.
+const _: () = {
+    assert!(core::mem::size_of::<ThetaDataDxDividend>() == 64);
+    assert!(core::mem::align_of::<ThetaDataDxDividend>() == 8);
+};
+
+/// Array of FFI-safe dividend events.
+#[repr(C)]
+pub struct ThetaDataDxDividendArray {
+    /// Pointer to the first element; null when empty.
+    pub data: *const ThetaDataDxDividend,
+    /// Number of elements in the array.
+    pub len: usize,
+}
+
+impl ThetaDataDxDividendArray {
+    /// The `{ data: null, len: 0 }` sentinel returned on empty-success, error,
+    /// and panic.
+    pub(crate) const EMPTY: Self = Self {
+        data: ptr::null(),
+        len: 0,
+    };
+
+    pub(crate) fn from_vec(
+        dividends: Vec<thetadatadx::Dividend>,
+    ) -> Result<Self, std::ffi::NulError> {
+        if dividends.is_empty() {
+            return Ok(Self::EMPTY);
+        }
+        // Pass 1: validate every string into an owned `CString` before any
+        // `into_raw()`, so an interior NUL in a later row orphans nothing.
+        let owned = dividends
+            .into_iter()
+            .map(|d| {
+                let event_code = CString::new(d.event_code)?;
+                let distribution_type = CString::new(d.distribution_type)?;
+                Ok((
+                    ThetaDataDxDividend {
+                        announcement_date: d.announcement_date,
+                        has_announcement_date: d.has_announcement_date,
+                        ex_dividend_date: d.ex_dividend_date,
+                        record_date: d.record_date,
+                        payment_date: d.payment_date,
+                        amount: d.amount,
+                        has_amount: d.has_amount,
+                        event_code: ptr::null(),
+                        is_component: d.is_component,
+                        distribution_type: ptr::null(),
+                    },
+                    event_code,
+                    distribution_type,
+                ))
+            })
+            .collect::<Result<Vec<_>, std::ffi::NulError>>()?;
+        // Pass 2: the whole batch validated, so handing the strings to C now
+        // cannot leave a partially-converted vector behind.
+        let rows = owned
+            .into_iter()
+            .map(|(row, event_code, distribution_type)| ThetaDataDxDividend {
+                event_code: event_code.into_raw().cast_const(),
+                distribution_type: distribution_type.into_raw().cast_const(),
+                ..row
+            })
+            .collect::<Vec<_>>();
+        let len = rows.len();
+        let data = Box::into_raw(rows.into_boxed_slice()) as *const ThetaDataDxDividend;
+        Ok(Self { data, len })
+    }
+}
+
+/// Free a dividend array, including every heap-allocated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thetadatadx_dividend_array_free(arr: ThetaDataDxDividendArray) {
+    ffi_boundary!((), {
+        if !arr.data.is_null() && arr.len > 0 {
+            // SAFETY: data + len describe the slice `from_vec` boxed.
+            let slice = unsafe { std::slice::from_raw_parts(arr.data, arr.len) };
+            for row in slice {
+                for s in [row.event_code, row.distribution_type] {
+                    if !s.is_null() {
+                        // SAFETY: the pointer was produced by CString::into_raw in `from_vec`; ownership returns to Rust here.
+                        drop(unsafe { CString::from_raw(s.cast_mut()) });
+                    }
+                }
+            }
+            // SAFETY: `arr.data` was returned by `Box::into_raw` on a `Box<[ThetaDataDxDividend]>` of length `arr.len`; ownership returns to Rust for drop. Null + zero-len gated above; per-row strings were freed in the loop above.
+            let _ = unsafe {
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                    arr.data.cast_mut(),
+                    arr.len,
+                ))
+            };
+        }
+    })
+}
+
+/// FFI-safe split event.
+///
+/// `event_code` is a heap-allocated C string, freed when the array is freed.
+#[repr(C)]
+pub struct ThetaDataDxSplit {
+    /// Effective date as a `YYYYMMDD` integer.
+    pub effective_date: i32,
+    /// Number of shares before the split.
+    pub before_shares: f64,
+    /// Number of shares after the split.
+    pub after_shares: f64,
+    /// Shares before the split divided by shares after it.
+    pub split_ratio: f64,
+    /// Heap-allocated NUL-terminated split direction code. Freed with the array.
+    pub event_code: *const c_char,
+}
+
+// Layout drift-guard: pin the LP64 `#[repr(C)]` size + alignment on the
+// Rust side, matching `abi_struct_layout_asserts.hpp.inc`.
+const _: () = {
+    assert!(core::mem::size_of::<ThetaDataDxSplit>() == 40);
+    assert!(core::mem::align_of::<ThetaDataDxSplit>() == 8);
+};
+
+/// Array of FFI-safe split events.
+#[repr(C)]
+pub struct ThetaDataDxSplitArray {
+    /// Pointer to the first element; null when empty.
+    pub data: *const ThetaDataDxSplit,
+    /// Number of elements in the array.
+    pub len: usize,
+}
+
+impl ThetaDataDxSplitArray {
+    /// The `{ data: null, len: 0 }` sentinel returned on empty-success, error,
+    /// and panic.
+    pub(crate) const EMPTY: Self = Self {
+        data: ptr::null(),
+        len: 0,
+    };
+
+    pub(crate) fn from_vec(splits: Vec<thetadatadx::Split>) -> Result<Self, std::ffi::NulError> {
+        if splits.is_empty() {
+            return Ok(Self::EMPTY);
+        }
+        // Pass 1: validate every string before any `into_raw()`.
+        let owned = splits
+            .into_iter()
+            .map(|s| {
+                let row = ThetaDataDxSplit {
+                    effective_date: s.effective_date,
+                    before_shares: s.before_shares,
+                    after_shares: s.after_shares,
+                    split_ratio: s.split_ratio,
+                    event_code: ptr::null(),
+                };
+                CString::new(s.event_code).map(|event_code| (row, event_code))
+            })
+            .collect::<Result<Vec<_>, std::ffi::NulError>>()?;
+        // Pass 2: hand the validated batch to C.
+        let rows = owned
+            .into_iter()
+            .map(|(row, event_code)| ThetaDataDxSplit {
+                event_code: event_code.into_raw().cast_const(),
+                ..row
+            })
+            .collect::<Vec<_>>();
+        let len = rows.len();
+        let data = Box::into_raw(rows.into_boxed_slice()) as *const ThetaDataDxSplit;
+        Ok(Self { data, len })
+    }
+}
+
+/// Free a split array, including every heap-allocated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thetadatadx_split_array_free(arr: ThetaDataDxSplitArray) {
+    ffi_boundary!((), {
+        if !arr.data.is_null() && arr.len > 0 {
+            // SAFETY: data + len describe the slice `from_vec` boxed.
+            let slice = unsafe { std::slice::from_raw_parts(arr.data, arr.len) };
+            for row in slice {
+                if !row.event_code.is_null() {
+                    // SAFETY: the pointer was produced by CString::into_raw in `from_vec`; ownership returns to Rust here.
+                    drop(unsafe { CString::from_raw(row.event_code.cast_mut()) });
+                }
+            }
+            // SAFETY: `arr.data` was returned by `Box::into_raw` on a `Box<[ThetaDataDxSplit]>` of length `arr.len`; ownership returns to Rust for drop. Null + zero-len gated above; per-row strings were freed in the loop above.
+            let _ = unsafe {
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                    arr.data.cast_mut(),
+                    arr.len,
+                ))
+            };
+        }
+    })
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 //  ThetaDataDxStringArray — for list endpoints returning Vec<String>
 // ═══════════════════════════════════════════════════════════════════════
 

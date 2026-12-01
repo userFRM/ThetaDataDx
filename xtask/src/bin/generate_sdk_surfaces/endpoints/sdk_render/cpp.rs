@@ -654,34 +654,6 @@ fn render_cpp_endpoint_def(endpoint: &GeneratedEndpoint, class_name: &str) -> St
         return out;
     }
 
-    if endpoint.return_type == "OptionContracts" {
-        out.push_str("    ThetaDataDxColumnPresence presence_raw{nullptr, 0};\n");
-        write!(
-            out,
-            "    ThetaDataDxOptionContractArray arr = thetadatadx_{}_with_options",
-            endpoint.name
-        )
-        .unwrap();
-        out.push_str("(market_data_handle()");
-        for param in &method_params {
-            if param.param_type == "Symbols" {
-                out.push_str(", symbol_ptrs.data(), symbol_ptrs.size()");
-            } else {
-                write!(out, ", {}.c_str()", sdk_method_arg_name(param)).unwrap();
-            }
-        }
-        out.push_str(", &ffi_options.raw, out_columns ? &presence_raw : nullptr);\n");
-        out.push_str(
-            "    if (out_columns != nullptr) { *out_columns = ColumnPresence(presence_raw); }\n",
-        );
-        // Disambiguate empty-success vs failure-empty (e.g. timeout). See
-        // thetadatadx-ffi/src/lib.rs::thetadatadx_clear_error and the matching call before the FFI.
-        out.push_str(include_str!(
-            "templates/cpp/option_contracts_convert.cpp.tmpl"
-        ));
-        return out;
-    }
-
     out.push_str("    ThetaDataDxColumnPresence presence_raw{nullptr, 0};\n");
     write!(
         out,

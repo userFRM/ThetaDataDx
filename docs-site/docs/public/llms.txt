@@ -25,6 +25,8 @@
 /reference/calendar/on-date: On Date: Get calendar information for a specific date.
 /reference/calendar/open-today: Open Today: Check whether the market is open today.
 /reference/calendar/year: Year: Get equity market holidays and early-close days for a year (vendor `year_holidays` endpoint: only non-standard days, not every trading day).
+/reference/corporate-action/dividend: Dividend: Fetch the dividend events of a symbol across a date range.
+/reference/corporate-action/split: Split: Fetch the split events of a symbol across a date range.
 /reference/index/at-time/price: Price: Fetch the index price at a specific time of day across a date range.
 /reference/index/flat-file/eod: EOD: Fetch the end-of-day report of every index for one date. The vendor keeps the most recent 7 calendar days.
 /reference/index/history/eod: EOD: Fetch end-of-day index data for a date range.

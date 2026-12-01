@@ -223,8 +223,8 @@ macro_rules! __param {
         "When true, quotes whose timestamp equals the trade timestamp are excluded; only quotes strictly before the trade are paired. Defaults to true, matching the terminal, which injects exclusive=true when the value is omitted."
     } $($s)* } };
     (use_time_based_trade_quote_flag $($s:tt)*) => { $crate::__resolve! { @def {
-        use_time_based_trade_quote opt Bool [true]
-        "Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."
+        use_time_based_trade_quote opt Bool [false]
+        "Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."
     } $($s)* } };
     (max_dte_filter $($s:tt)*) => { $crate::__resolve! { @def {
         max_dte opt Int []
@@ -286,8 +286,8 @@ macro_rules! __param {
         "Where each contract's implied volatility comes from: `own_quote` uses the contract's own midpoint, `out_of_the_money` the out-of-the-money option at the same strike, which smooths deep in-the-money Greeks. `out_of_the_money` requires `strike=*` and `right=both`, and an `interval` on history requests. Defaults to `own_quote`, matching the terminal, which sends `own_quote` when the value is omitted. Accepted values: `own_quote`, `out_of_the_money`."
     } $($s)* } };
     (perf_boost_intraday_flag $($s:tt)*) => { $crate::__resolve! { @def {
-        perf_boost_intraday opt Bool [false]
-        "When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."
+        perf_boost_intraday opt Bool [true]
+        "When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."
     } $($s)* } };
     (current_day_only_flag $($s:tt)*) => { $crate::__resolve! { @def {
         current_day_only opt Bool [false]
@@ -1407,6 +1407,30 @@ macro_rules! __endpoints {
                     "  `SOFR`, `TREASURY_M1`, `TREASURY_M3`, `TREASURY_M6`,",
                     "  `TREASURY_Y1`, `TREASURY_Y2`, `TREASURY_Y3`, `TREASURY_Y5`,",
                     "  `TREASURY_Y7`, `TREASURY_Y10`, `TREASURY_Y20`, `TREASURY_Y30`.",
+                ],
+            }
+            chunked corporate_action_dividend {
+                group: corporate_action / history,
+                rest: "/v3/corporate_action/dividend",
+                returns: Dividend,
+                params: [stock_symbol date_range_required],
+                doc: [
+                    "Fetch the dividend events of a symbol across a date range.",
+                    "",
+                    "- Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).",
+                    "- One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.",
+                ],
+            }
+            chunked corporate_action_split {
+                group: corporate_action / history,
+                rest: "/v3/corporate_action/split",
+                returns: Split,
+                params: [stock_symbol date_range_required],
+                doc: [
+                    "Fetch the split events of a symbol across a date range.",
+                    "",
+                    "- Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.",
+                    "- A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.",
                 ],
             }
         }

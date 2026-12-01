@@ -162,6 +162,29 @@ struct OptionContract {
     char right;
 };
 
+// Dividend and Split hold their codes as std::string for the same reason:
+// the C mirrors' char* fields are freed with the array.
+struct Dividend {
+    int32_t announcement_date;
+    bool has_announcement_date;
+    int32_t ex_dividend_date;
+    int32_t record_date;
+    int32_t payment_date;
+    double amount;
+    bool has_amount;
+    std::string event_code;
+    bool is_component;
+    std::string distribution_type;
+};
+
+struct Split {
+    int32_t effective_date;
+    double before_shares;
+    double after_shares;
+    double split_ratio;
+    std::string event_code;
+};
+
 /// Active streaming subscription descriptor.
 struct Subscription {
     std::string kind;
@@ -559,6 +582,43 @@ inline std::vector<std::string> string_array_to_vector(ThetaDataDxStringArray ar
         for (size_t i = 0; i < arr.len; ++i) {
             result.emplace_back(arr.data[i] ? arr.data[i] : "");
         }
+    }
+    return result;
+}
+
+// Pure converters (no free) for the arrays whose rows own strings: each row is
+// deep-copied before the array is freed.
+inline std::vector<OptionContract> option_contract_array_to_vector(ThetaDataDxOptionContractArray arr) {
+    std::vector<OptionContract> result;
+    result.reserve(arr.len);
+    for (size_t i = 0; i < arr.len; ++i) {
+        const auto& c = arr.data[i];
+        result.push_back(OptionContract{c.symbol ? c.symbol : "", c.expiration, c.strike,
+                                        static_cast<char>(c.right)});
+    }
+    return result;
+}
+
+inline std::vector<Dividend> dividend_array_to_vector(ThetaDataDxDividendArray arr) {
+    std::vector<Dividend> result;
+    result.reserve(arr.len);
+    for (size_t i = 0; i < arr.len; ++i) {
+        const auto& d = arr.data[i];
+        result.push_back(Dividend{d.announcement_date, d.has_announcement_date, d.ex_dividend_date,
+                                  d.record_date, d.payment_date, d.amount, d.has_amount,
+                                  d.event_code ? d.event_code : "", d.is_component,
+                                  d.distribution_type ? d.distribution_type : ""});
+    }
+    return result;
+}
+
+inline std::vector<Split> split_array_to_vector(ThetaDataDxSplitArray arr) {
+    std::vector<Split> result;
+    result.reserve(arr.len);
+    for (size_t i = 0; i < arr.len; ++i) {
+        const auto& s = arr.data[i];
+        result.push_back(Split{s.effective_date, s.before_shares, s.after_shares, s.split_ratio,
+                               s.event_code ? s.event_code : ""});
     }
     return result;
 }

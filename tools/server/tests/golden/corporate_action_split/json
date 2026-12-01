@@ -1,0 +1,4 @@
+200 OK
+content-type: application/json
+
+{"response":[{"after_shares":7.0,"before_shares":1.0,"effective_date":"2014-06-09","event_code":"SD","split_ratio":0.142857143},{"after_shares":4.0,"before_shares":1.0,"effective_date":"2020-08-31","event_code":"SD","split_ratio":0.25}]}

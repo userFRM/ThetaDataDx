@@ -1,0 +1,7 @@
+200 OK
+content-type: text/csv; charset=utf-8
+content-disposition: attachment; filename="corporate_action_split_20140101_20251231.csv"
+
+effective_date,before_shares,after_shares,split_ratio,event_code
+2014-06-09,1.0,7.0,0.142857143,SD
+2020-08-31,1.0,4.0,0.25,SD

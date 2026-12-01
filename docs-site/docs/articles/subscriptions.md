@@ -136,6 +136,13 @@ For pricing, see [thetadata.net](https://www.thetadata.net/subscribe.html).
 |---|:---:|:---:|:---:|:---:|
 | [EOD](/reference/rate/history/eod) | ✓ | ✓ | ✓ | ✓ |
 
+## Corporate Action Endpoints
+
+| Endpoint | Free | Value | Standard | Pro |
+|---|:---:|:---:|:---:|:---:|
+| [Dividend](/reference/corporate-action/dividend) |  |  | ✓ | ✓ |
+| [Split](/reference/corporate-action/split) |  |  | ✓ | ✓ |
+
 ## Streaming
 
 Real-time streaming requires a **Standard** subscription or higher on the matching asset class. Per-contract quote, trade, and open-interest streams are available on Standard and Pro; full-stream subscriptions follow the same requirement, with contract limits depending on tier.

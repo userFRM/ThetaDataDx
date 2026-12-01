@@ -15,7 +15,9 @@ use std::path::Path;
 use heck::{ToLowerCamelCase, ToUpperCamelCase};
 
 use super::super::super::upstream_openapi::UpstreamOpenApi;
-use super::super::modes::endpoint_supports_expiration_wildcard;
+use super::super::modes::{
+    endpoint_expiration_wildcard_needs_minute_interval, endpoint_supports_expiration_wildcard,
+};
 use super::super::sdk_helpers::{cpp_arg_literal, method_params, python_arg_literal};
 use super::super::table::{GeneratedEndpoint, GeneratedParam};
 use super::super::test_fixtures::{category_symbol, type_value};
@@ -198,9 +200,10 @@ fn render_route(
     }
     let _ = writeln!(out, "      tags: [{}]\n      parameters:", tag(endpoint));
     let wildcard = endpoint_supports_expiration_wildcard(endpoint.name);
+    let minute_interval = endpoint_expiration_wildcard_needs_minute_interval(endpoint.name);
     for param in endpoint.params {
         let in_path = path.contains(&format!("{{{}}}", param.name));
-        let key = anchor_key(param, in_path, wildcard, anchors);
+        let key = anchor_key(param, in_path, wildcard, minute_interval, anchors);
         let anchor = anchors
             .get(key.as_str())
             .filter(|anchor| !anchor.name.is_empty());
@@ -249,11 +252,12 @@ fn render_route(
 /// The anchor a parameter aliases: named after the parameter, with the
 /// optional form where the document declares one, the array form for a
 /// symbol list, the path form for a path segment and the form that rejects
-/// `*` where the vendor's spec does.
+/// `*`, or takes it only on a minute interval, where the vendor's spec does.
 fn anchor_key(
     param: &GeneratedParam,
     in_path: bool,
     wildcard: bool,
+    minute_interval: bool,
     anchors: &HashMap<&str, Anchor<'_>>,
 ) -> String {
     let name = param.name;
@@ -262,6 +266,9 @@ fn anchor_key(
     }
     if name == "expiration" && !wildcard {
         return "expiration-no-star-param".to_string();
+    }
+    if name == "expiration" && minute_interval {
+        return "expiration-interval-star-param".to_string();
     }
     if param.param_type == "Symbols" {
         return format!("{name}s-param");
@@ -278,6 +285,7 @@ fn tag(endpoint: &GeneratedEndpoint) -> String {
     let category = match endpoint.category {
         "calendar" => return "Calendar".to_string(),
         "rate" => return "Interest Rate".to_string(),
+        "corporate_action" => return "Corporate Action".to_string(),
         "stock" => "Stock",
         "option" => "Option",
         "index" => "Index",

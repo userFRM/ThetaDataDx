@@ -1,12 +1,14 @@
 //! Build-time parser for the pinned upstream ThetaData OpenAPI snapshot.
 //!
 //! The committed snapshot at `scripts/ci/data/upstream_openapi.yaml` (captured from
-//! `https://docs.thetadata.us/openapiv3.yaml`) is the authoritative source for:
+//! `https://thetadata.net/docs/openapiv3.yaml`) is the authoritative source for:
 //!   * each endpoint's minimum subscription tier (`x-min-subscription`)
 //!   * whether each endpoint accepts `expiration=*`; upstream binds the strict
 //!     variant to its `expiration_no_star` component parameter, and the v3
 //!     server rejects `*` on those endpoints with
-//!     `InvalidArgument -- Cannot specify '*' for the date`.
+//!     `InvalidArgument -- Cannot specify '*' for the date`. The
+//!     `expiration_interval_star` variant accepts `*` for one day at a time
+//!     on a bar interval of a minute or more.
 //!
 //! The parser is deliberately line-based. The OpenAPI file is large but has a
 //! very regular shape (two-space indent for paths, four-space indent for
@@ -30,13 +32,18 @@ pub struct UpstreamEndpoint {
     /// `"free"`, `"value"`, `"standard"`, `"professional"`.
     pub min_subscription: String,
     /// `true` iff the endpoint's parameter block references
-    /// `#/components/parameters/expiration` (wildcard-allowed).
+    /// `#/components/parameters/expiration` or `expiration_interval_star`
+    /// (wildcard-allowed).
     /// `false` iff it references `expiration_no_star` (wildcard-disallowed)
     /// *or* doesn't take an expiration parameter at all. Consumers use this
     /// only to decide whether to emit `expiration=*` test modes, so the
     /// "no expiration at all" case degenerates to "don't emit the mode" —
     /// which is the correct behavior.
     pub supports_expiration_wildcard: bool,
+    /// `true` iff the endpoint references `expiration_interval_star`: the
+    /// server takes `*` for one day at a time on an interval of at least
+    /// `1m`, and refuses it with `tick` or a sub-minute interval.
+    pub expiration_wildcard_needs_minute_interval: bool,
 }
 
 /// Joined view of the upstream OpenAPI snapshot, keyed by `operationId`.
@@ -115,6 +122,7 @@ impl UpstreamOpenApi {
         let mut current_operation_id: Option<String> = None;
         let mut uses_expiration: bool = false;
         let mut uses_expiration_no_star: bool = false;
+        let mut uses_expiration_interval_star: bool = false;
         // Tracks whether we've seen a `paths:` top-level key. `components:` or
         // anything else at column 0 resets us out of paths mode.
         let mut in_paths_section = false;
@@ -148,12 +156,14 @@ impl UpstreamOpenApi {
                     &current_min_sub,
                     uses_expiration,
                     uses_expiration_no_star,
+                    uses_expiration_interval_star,
                 )?;
                 current_path = None;
                 current_min_sub = None;
                 current_operation_id = None;
                 uses_expiration = false;
                 uses_expiration_no_star = false;
+                uses_expiration_interval_star = false;
                 in_paths_section = line.trim_end_matches(':') == "paths";
                 continue;
             }
@@ -171,12 +181,14 @@ impl UpstreamOpenApi {
                     &current_min_sub,
                     uses_expiration,
                     uses_expiration_no_star,
+                    uses_expiration_interval_star,
                 )?;
                 current_path = Some(path);
                 current_min_sub = None;
                 current_operation_id = None;
                 uses_expiration = false;
                 uses_expiration_no_star = false;
+                uses_expiration_interval_star = false;
                 continue;
             }
 
@@ -197,7 +209,7 @@ impl UpstreamOpenApi {
             }
 
             // Parameter `$ref` under the endpoint's `parameters:` list. These
-            // appear at 8 spaces + `- $ref:`. We recognize the two known
+            // appear at 8 spaces + `- $ref:`. We recognize the three known
             // expiration variants, and we also fail the build if any other
             // ref name *contains* "expiration" — that would be upstream
             // drifting the parameter (e.g. renaming to `expiration_strict`
@@ -212,6 +224,10 @@ impl UpstreamOpenApi {
                 } else if ref_points_at(rest, "expiration") {
                     uses_expiration = true;
                     saw_any_expiration_ref = true;
+                } else if ref_points_at(rest, "expiration_interval_star") {
+                    uses_expiration = true;
+                    uses_expiration_interval_star = true;
+                    saw_any_expiration_ref = true;
                 } else if let Some(name) = extract_param_name(rest)
                     && name.contains("expiration")
                 {
@@ -221,8 +237,9 @@ impl UpstreamOpenApi {
                         .unwrap_or("<unknown>");
                     return Err(format!(
                         "endpoint {op}: parameter ref {rest:?} contains \
-                             \"expiration\" but is not one of the two known \
-                             variants (expiration, expiration_no_star). \
+                             \"expiration\" but is not one of the three known \
+                             variants (expiration, expiration_interval_star, \
+                             expiration_no_star). \
                              Upstream likely renamed or split the expiration \
                              parameter; teach `upstream_openapi.rs` in the generator \
                              how to classify {name:?} before proceeding."
@@ -267,6 +284,7 @@ impl UpstreamOpenApi {
             &current_min_sub,
             uses_expiration,
             uses_expiration_no_star,
+            uses_expiration_interval_star,
         )?;
 
         if by_operation.is_empty() {
@@ -316,6 +334,7 @@ fn flush(
     min_sub: &Option<String>,
     uses_expiration: bool,
     uses_expiration_no_star: bool,
+    uses_expiration_interval_star: bool,
 ) -> Result<(), String> {
     let Some(path) = path else {
         return Ok(());
@@ -350,6 +369,8 @@ fn flush(
         UpstreamEndpoint {
             min_subscription: min_sub.clone(),
             supports_expiration_wildcard,
+            expiration_wildcard_needs_minute_interval: supports_expiration_wildcard
+                && uses_expiration_interval_star,
         },
     );
     Ok(())
@@ -398,7 +419,8 @@ fn strip_indented_kv<'a>(line: &'a str, indent: usize, key: &str) -> Option<&'a 
 ///
 /// Returns `None` if the ref doesn't point at `#/components/parameters/*`.
 /// Used to catch upstream drift: any ref whose name *contains* `"expiration"`
-/// but isn't one of the two known variants (`expiration` / `expiration_no_star`)
+/// but isn't one of the known variants (`expiration`, `expiration_interval_star`,
+/// `expiration_no_star`)
 /// is a hard error — we must not silently emit wildcard modes for it.
 fn extract_param_name(ref_tail: &str) -> Option<&str> {
     let stripped = ref_tail

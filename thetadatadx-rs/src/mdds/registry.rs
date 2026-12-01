@@ -122,10 +122,19 @@ pub enum ReturnType {
     IndexPriceAtTimeTicks,
     CalendarDays,
     InterestRateTicks,
+    Dividends,
+    Splits,
 }
 
 #[cfg(feature = "__internal")]
-pub const CATEGORIES: &[&str] = &["stock", "option", "index", "calendar", "rate"];
+pub const CATEGORIES: &[&str] = &[
+    "stock",
+    "option",
+    "index",
+    "calendar",
+    "rate",
+    "corporate_action",
+];
 
 #[cfg(feature = "__internal")]
 #[must_use]

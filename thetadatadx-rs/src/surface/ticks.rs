@@ -40,8 +40,10 @@
 //! - A column reads `wire(field): type "description"`; `(field)` names the
 //!   struct field where it differs from the wire header. `#[nullable]` adds a
 //!   `has_<field>` flag that tells a reported zero from an absent value.
-//! - The column types are `i32`, `i64` and `f64`; `price`, a price cell read
-//!   as `f64`; `String`; `right`, an option right held as a `char`;
+//! - The column types are `i32`, `i64`, `f64` and `bool`; `price`, a price
+//!   cell read as `f64`; `date`, a `YYYYMMDD` number, an instant or ISO text
+//!   read as a `YYYYMMDD` `i32`; `String`; `right`, an option right held as a
+//!   `char`;
 //!   `calendar_status`, the vendor's day type; `implied_vol_source`, where a
 //!   binomial row's implied volatility came from; and the end-of-day report
 //!   shapes `eod_num`, `eod_num64`, `eod_date` and `eod_price`, which also
@@ -628,6 +630,43 @@ macro_rules! __ticks {
                     expiration: i32 "Expiration date of the contract as a YYYYMMDD integer.",
                     strike: price "Strike price of the contract in dollars.",
                     right: right "Contract right: 'C' for a call, 'P' for a put.",
+                ],
+                timestamps: [],
+                flags: [],
+            }
+            #[owned]
+            Dividend {
+                doc: [
+                    "Dividend" -- 8 fields. "One dividend event of a symbol.",
+                    "One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways. `event_code` and `distribution_type` carry the vendor's codes as sent, so a code the vendor adds later still decodes.",
+                ],
+                required: [ex_dividend_date amount],
+                columns: [
+                    #[nullable] announcement_date: date "Date the dividend was declared, as a YYYYMMDD integer. Absent while the dividend is pending.",
+                    ex_dividend_date: date "Ex-dividend date as a YYYYMMDD integer. The range filter and sort key.",
+                    record_date: date "Shareholder-of-record date as a YYYYMMDD integer.",
+                    payment_date: date "Payment date as a YYYYMMDD integer.",
+                    #[nullable] amount: price "Per-share dividend amount in USD. Absent when the source states no amount, which is not a payment of zero.",
+                    event_code: String "Dividend type: `DIV`, `DIVIF`, `FRANK` or `DIST`.",
+                    is_component: bool "False when the row is a whole payment. True when it is one part of a payment, broken out by tax character because the source published no combined total for it. Summing every returned row is correct either way.",
+                    distribution_type: String "What kind of money the row represents, such as `INCOME`, `LONG_TERM_CAPITAL_GAINS` or `RETURN_OF_CAPITAL`. `AGGREGATE` marks a total whose parts are not returned, `CASH` a plain payment given without a breakdown, and `UNSPECIFIED` a row whose source stated no kind.",
+                ],
+                timestamps: [],
+                flags: [],
+            }
+            #[owned]
+            Split {
+                doc: [
+                    "Split" -- 5 fields. "One split event of a symbol.",
+                    "A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` `SD`. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` `CONSD`.",
+                ],
+                required: [effective_date split_ratio],
+                columns: [
+                    effective_date: date "Effective date of the split as a YYYYMMDD integer. The range filter and sort key.",
+                    before_shares: price "Number of shares before the split.",
+                    after_shares: price "Number of shares after the split.",
+                    split_ratio: price "Shares before the split divided by shares after it.",
+                    event_code: String "Split direction: `SD` for a forward split, `CONSD` for a reverse split.",
                 ],
                 timestamps: [],
                 flags: [],

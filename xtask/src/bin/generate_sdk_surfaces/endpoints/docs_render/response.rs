@@ -45,6 +45,8 @@ pub(super) fn display_fields(collection: &str) -> &'static [&'static str] {
         "CalendarDays" => &["date", "open_time", "close_time", "status"],
         "InterestRateTicks" => &["date", "rate"],
         "OptionContracts" => &["symbol", "expiration", "strike", "right"],
+        "Dividends" => &["ex_dividend_date", "amount", "event_code"],
+        "Splits" => &["effective_date", "before_shares", "after_shares"],
         other => panic!("no display fields declared for collection {other}"),
     }
 }
@@ -53,9 +55,10 @@ pub(super) fn display_fields(collection: &str) -> &'static [&'static str] {
 /// scalar shape, not any one binding's name.
 fn docs_field_type(column_type: &str) -> &'static str {
     match column_type {
-        "i32" | "eod_num" | "eod_date" => "i32",
+        "i32" | "eod_num" | "eod_date" | "date" => "i32",
         "i64" | "eod_num64" => "i64",
         "f64" | "price" | "eod_price" => "f64",
+        "bool" => "bool",
         // Logical columns document their cross-language shape: the
         // option right is a one-character string ("C" / "P"), the
         // calendar day type and the implied-volatility source are the

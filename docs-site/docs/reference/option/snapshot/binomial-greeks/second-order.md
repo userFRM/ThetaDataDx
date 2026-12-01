@@ -15,7 +15,7 @@ const cfg = {
   print: ["date", "gamma", "vanna", "charm"],
   returns: "GreeksSecondOrderTick",
   sample: [
-    {"ask":25.25,"bid":24.85,"charm":-0.0019,"gamma":0.0078,"implied_vol":0.2588,"iv_error":0.0,"timestamp":"2026-09-23T14:49:54.953","underlying_price":337.13,"underlying_timestamp":"2026-09-23T14:49:55.019","vanna":-0.2278,"veta":114.9621,"vomma":12.8026},
+    {"ask":25.25,"bid":24.85,"charm":-0.0019,"gamma":0.0078,"implied_vol":0.2588,"implied_vol_source":"own_quote","iv_error":0.0,"timestamp":"2026-09-23T14:49:54.953","underlying_price":337.13,"underlying_timestamp":"2026-09-23T14:49:55.019","vanna":-0.2278,"veta":114.9621,"vomma":12.8026},
   ],
 }
 </script>

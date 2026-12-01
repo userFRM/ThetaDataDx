@@ -14,6 +14,10 @@ const cfg = {
   optional: [],
   print: ["date", "open_interest"],
   returns: "OpenInterestTick",
+  sample: [
+    {"date":20260803,"expiration":20260821,"ms_of_day":23401000,"open_interest":13122,"right":"C","root":"AAPL","strike":"360.0"},
+    {"date":20260803,"expiration":20260821,"ms_of_day":23419000,"open_interest":69,"right":"P","root":"AAPL","strike":"360.0"},
+  ],
 }
 </script>
 

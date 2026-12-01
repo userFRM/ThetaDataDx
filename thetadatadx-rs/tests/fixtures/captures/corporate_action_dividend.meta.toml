@@ -1,0 +1,26 @@
+# Captured from prod MDDS on 2026-11-30 via:
+#   corporate_action_dividend("SGOV", "20200101", "20210331")
+# One chunk. The dates arrive as `YYYY-MM-DD` text, `is_component` as a
+# boolean cell, and the dividend with no stated amount as a null cell.
+
+endpoint = "corporate_action_dividend"
+tick_type = "Dividend"
+expected_rows = 12
+expected_headers = [
+    "announcement_date", "ex_dividend_date", "record_date", "payment_date",
+    "amount", "event_code", "is_component", "distribution_type",
+]
+
+# First row: a whole cash payment.
+first_row_announcement_date = 20200701
+first_row_ex_dividend_date = 20200701
+first_row_record_date = 20200702
+first_row_payment_date = 20200708
+first_row_amount = 0.0061
+first_row_event_code = "DIV"
+first_row_distribution_type = "CASH"
+
+# A row the source published only as a component of its payment.
+component_row = 1
+# The dividend the source states no amount for.
+no_amount_row = 11

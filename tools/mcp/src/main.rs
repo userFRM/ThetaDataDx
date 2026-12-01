@@ -417,6 +417,8 @@ impl AssetClass {
             "option" => Some(Self::Option),
             "index" => Some(Self::Index),
             "rate" => Some(Self::InterestRate),
+            // Dividends and splits are served on the stock subscription.
+            "corporate_action" => Some(Self::Stock),
             _ => None,
         }
     }
@@ -1151,6 +1153,28 @@ fn interest_rate_row(t: &thetadatadx::InterestRateTick) -> Value {
     json!({"date": t.date, "rate": t.rate})
 }
 
+fn dividend_row(d: &thetadatadx::Dividend) -> Value {
+    json!({
+        "announcement_date": d.has_announcement_date.then_some(d.announcement_date),
+        "ex_dividend_date": d.ex_dividend_date,
+        "record_date": d.record_date,
+        "payment_date": d.payment_date,
+        "amount": d.has_amount.then_some(d.amount),
+        "event_code": d.event_code,
+        "is_component": d.is_component,
+        "distribution_type": d.distribution_type,
+    })
+}
+
+fn split_row(s: &thetadatadx::Split) -> Value {
+    json!({
+        "effective_date": s.effective_date,
+        "before_shares": s.before_shares, "after_shares": s.after_shares,
+        "split_ratio": s.split_ratio,
+        "event_code": s.event_code,
+    })
+}
+
 fn serialize_option_contracts(
     contracts: &[thetadatadx::OptionContract],
 ) -> Result<Value, ToolError> {
@@ -1228,6 +1252,8 @@ fn serialize_endpoint_output(name: &str, output: &EndpointOutput) -> Result<Valu
         EndpointOutput::CalendarDays(days) => tick_rows("days", days, calendar_day_row),
         EndpointOutput::InterestRateTicks(ticks) => tick_rows("ticks", ticks, interest_rate_row),
         EndpointOutput::OptionContracts(contracts) => serialize_option_contracts(contracts),
+        EndpointOutput::Dividends(rows) => tick_rows("dividends", rows, dividend_row),
+        EndpointOutput::Splits(rows) => tick_rows("splits", rows, split_row),
     }
 }
 

@@ -25,10 +25,10 @@ use crate::columns::Ticks;
 use crate::mdds::registry::ParamType;
 #[cfg(feature = "__internal")]
 use crate::tdbe::types::tick::{
-    CalendarDay, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
+    CalendarDay, Dividend, EodTick, GreeksAllTick, GreeksEodTick, GreeksFirstOrderTick,
     GreeksSecondOrderTick, GreeksThirdOrderTick, IndexPriceAtTimeTick, InterestRateTick,
     IntervalQuoteTick, IvTick, MarketValueTick, OhlcTick, OpenInterestTick, OptionContract,
-    PriceTick, QuoteTick, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
+    PriceTick, QuoteTick, Split, TradeGreeksAllTick, TradeGreeksFirstOrderTick,
     TradeGreeksImpliedVolatilityTick, TradeGreeksSecondOrderTick, TradeGreeksThirdOrderTick,
     TradeQuoteTick, TradeTick,
 };
@@ -523,6 +523,10 @@ pub enum EndpointOutput {
     InterestRateTicks(Ticks<InterestRateTick>),
     /// `Vec<OptionContract>` result.
     OptionContracts(Ticks<OptionContract>),
+    /// `Ticks<Dividend>` result.
+    Dividends(Ticks<Dividend>),
+    /// `Ticks<Split>` result.
+    Splits(Ticks<Split>),
 }
 
 /// Public entry point for transport-neutral endpoint dispatch.
@@ -720,18 +724,17 @@ macro_rules! endpoint_dispatch {
             }
         }
     };
-    // Option contract rows own a string, so they cannot cross the
-    // type-erased chunk callback: buffered dispatch only.
     (@sort $c:tt [$($b:tt)*] $s:tt $(#[$attr:ident])* chunked $name:ident {
-        group: $g:ident / $sg:ident, rest: $r:tt, returns: OptionContract, params: $keys:tt, doc: $d:tt,
-    } $($rest:tt)*) => {
-        endpoint_dispatch! { @sort $c [$($b)* { chunked $name OptionContract $keys }] $s $($rest)* }
-    };
-    (@sort $c:tt [$($b:tt)*] [$($s:tt)*] $(#[$attr:ident])* chunked $name:ident {
         group: $g:ident / $sg:ident, rest: $r:tt, returns: $ret:ident, params: $keys:tt, doc: $d:tt,
     } $($rest:tt)*) => {
-        endpoint_dispatch! { @sort $c [$($b)* { chunked $name $ret $keys }] [$($s)* { $name $ret $keys }] $($rest)* }
+        endpoint_dispatch! { @chunked $ret $c [$($b)* { chunked $name $ret $keys }] $s { $name $ret $keys } $($rest)* }
     };
+    // Rows that own a string cannot cross the type-erased chunk callback:
+    // buffered dispatch only.
+    (@chunked OptionContract $c:tt $b:tt $s:tt $entry:tt $($rest:tt)*) => { endpoint_dispatch! { @sort $c $b $s $($rest)* } };
+    (@chunked Dividend $c:tt $b:tt $s:tt $entry:tt $($rest:tt)*) => { endpoint_dispatch! { @sort $c $b $s $($rest)* } };
+    (@chunked Split $c:tt $b:tt $s:tt $entry:tt $($rest:tt)*) => { endpoint_dispatch! { @sort $c $b $s $($rest)* } };
+    (@chunked $ret:ident $c:tt $b:tt [$($s:tt)*] $entry:tt $($rest:tt)*) => { endpoint_dispatch! { @sort $c $b [$($s)* $entry] $($rest)* } };
     (@sort $c:tt [$($b:tt)*] $s:tt $(#[$attr:ident $(($w:ident))?])* $shape:ident $name:ident {
         group: $g:ident / $sg:ident, rest: $r:tt, returns: $ret:ident $(($col:tt))?, params: $keys:tt, doc: $d:tt,
     } $($rest:tt)*) => {

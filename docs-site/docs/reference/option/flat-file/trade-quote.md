@@ -14,6 +14,10 @@ const cfg = {
   optional: [],
   print: ["ms_of_day", "price", "bid", "ask"],
   returns: "TradeQuoteTick",
+  sample: [
+    {"ask":"0.29","ask_condition":50,"ask_exchange":60,"ask_size":51,"bid":"0.15","bid_condition":50,"bid_exchange":65,"bid_size":212,"condition":18,"condition_flags":0,"date":20260803,"exchange":76,"expiration":20270319,"ext_condition1":255,"ext_condition2":255,"ext_condition3":255,"ext_condition4":255,"ms_of_day":39481283,"ms_of_day2":39481283,"price":"0.29","price_flags":7,"records_back":0,"right":"C","root":"AAPL","sequence":-499850982,"size":1,"strike":"540.0","volume_type":0},
+    {"ask":"0.28","ask_condition":50,"ask_exchange":4,"ask_size":164,"bid":"0.21","bid_condition":50,"bid_exchange":76,"bid_size":9,"condition":18,"condition_flags":0,"date":20260803,"exchange":7,"expiration":20270319,"ext_condition1":255,"ext_condition2":255,"ext_condition3":255,"ext_condition4":255,"ms_of_day":39830528,"ms_of_day2":39830528,"price":"0.24","price_flags":5,"records_back":0,"right":"C","root":"AAPL","sequence":-463192089,"size":3,"strike":"540.0","volume_type":0},
+  ],
 }
 </script>
 

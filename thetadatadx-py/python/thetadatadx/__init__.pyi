@@ -1552,6 +1552,53 @@ class CalendarDayList(_TickList[CalendarDay]):
 
 
 @final
+class Dividend:
+    """Dividend. One dividend event of a symbol.
+
+    One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways. `event_code` and `distribution_type` carry the vendor's codes as sent, so a code the vendor adds later still decodes.
+    """
+
+    def __new__(
+        cls,
+        *,
+        announcement_date: Optional[int] = ...,
+        ex_dividend_date: int = ...,
+        record_date: int = ...,
+        payment_date: int = ...,
+        amount: Optional[float] = ...,
+        event_code: str = ...,
+        is_component: bool = ...,
+        distribution_type: str = ...,
+    ) -> Dividend: ...
+
+    announcement_date: Optional[int]
+    """Date the dividend was declared, as a YYYYMMDD integer. `None` when the cell was empty or the response carried no such column."""
+    ex_dividend_date: int
+    """Ex-dividend date as a YYYYMMDD integer. The range filter and sort key."""
+    record_date: int
+    """Shareholder-of-record date as a YYYYMMDD integer."""
+    payment_date: int
+    """Payment date as a YYYYMMDD integer."""
+    amount: Optional[float]
+    """Per-share dividend amount in USD. `None` when the cell was empty or the response carried no such column."""
+    event_code: str
+    """Dividend type: `DIV`, `DIVIF`, `FRANK` or `DIST`."""
+    is_component: bool
+    """False when the row is a whole payment. True when it is one part of a payment, broken out by tax character because the source published no combined total for it. Summing every returned row is correct either way."""
+    distribution_type: str
+    """What kind of money the row represents, such as `INCOME`, `LONG_TERM_CAPITAL_GAINS` or `RETURN_OF_CAPITAL`. `AGGREGATE` marks a total whose parts are not returned, `CASH` a plain payment given without a breakdown, and `UNSPECIFIED` a row whose source stated no kind."""
+
+    def __repr__(self) -> str: ...
+
+
+@final
+class DividendList(_TickList[Dividend]):
+    """Typed list of `Dividend` rows, returned by every market-data endpoint whose
+    response is `Dividend`.
+    """
+
+
+@final
 class EodTick:
     """End-of-day tick. Full EOD snapshot with OHLC + quote.
 
@@ -1602,19 +1649,19 @@ class EodTick:
     bid_size: int
     """Last NBBO bid size."""
     bid_exchange: Optional[int]
-    """Exchange code of the NBBO bid. `None` when the response carried no such column."""
+    """Exchange code of the NBBO bid. `None` when the cell was empty or the response carried no such column."""
     bid: float
     """Last NBBO bid price."""
     bid_condition: Optional[int]
-    """Quote condition code on the bid side. `None` when the response carried no such column."""
+    """Quote condition code on the bid side. `None` when the cell was empty or the response carried no such column."""
     ask_size: int
     """Last NBBO ask size."""
     ask_exchange: Optional[int]
-    """Exchange code of the NBBO ask. `None` when the response carried no such column."""
+    """Exchange code of the NBBO ask. `None` when the cell was empty or the response carried no such column."""
     ask: float
     """Last NBBO ask price."""
     ask_condition: Optional[int]
-    """Quote condition code on the ask side. `None` when the response carried no such column."""
+    """Quote condition code on the ask side. `None` when the cell was empty or the response carried no such column."""
     date: int
     """Trading date as a YYYYMMDD integer."""
     expiration: Optional[int]
@@ -1748,7 +1795,7 @@ class GreeksAllTick:
     underlying_date: int
     """Trading date of the underlying price as a YYYYMMDD integer, decoded from the same wire column as `underlying_ms_of_day`. It differs from `date` when the underlying price and the option quote come from different sessions."""
     implied_vol_source: Optional[str]
-    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the response carried no such column."""
+    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the cell was empty or the response carried no such column."""
     expiration: Optional[int]
     """Expiration of the row's contract as a YYYYMMDD integer on a wildcard option response; `None` when the response names a single contract."""
     strike: Optional[float]
@@ -1847,19 +1894,19 @@ class GreeksEodTick:
     bid_size: int
     """Last NBBO bid size."""
     bid_exchange: Optional[int]
-    """Exchange code of the NBBO bid. `None` when the response carried no such column."""
+    """Exchange code of the NBBO bid. `None` when the cell was empty or the response carried no such column."""
     bid: float
     """Last NBBO bid price."""
     bid_condition: Optional[int]
-    """Quote condition code on the bid side. `None` when the response carried no such column."""
+    """Quote condition code on the bid side. `None` when the cell was empty or the response carried no such column."""
     ask_size: int
     """Last NBBO ask size."""
     ask_exchange: Optional[int]
-    """Exchange code of the NBBO ask. `None` when the response carried no such column."""
+    """Exchange code of the NBBO ask. `None` when the cell was empty or the response carried no such column."""
     ask: float
     """Last NBBO ask price."""
     ask_condition: Optional[int]
-    """Quote condition code on the ask side. `None` when the response carried no such column."""
+    """Quote condition code on the ask side. `None` when the cell was empty or the response carried no such column."""
     delta: float
     """Sensitivity of the option value to a one-dollar move in the underlying."""
     theta: float
@@ -1913,7 +1960,7 @@ class GreeksEodTick:
     underlying_date: int
     """Trading date of the underlying price as a YYYYMMDD integer, decoded from the same wire column as `underlying_ms_of_day`. It differs from `date` when the underlying price and the option quote come from different sessions."""
     implied_vol_source: Optional[str]
-    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the response carried no such column."""
+    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the cell was empty or the response carried no such column."""
     expiration: Optional[int]
     """Expiration of the row's contract as a YYYYMMDD integer on a wildcard option response; `None` when the response names a single contract."""
     strike: Optional[float]
@@ -2000,7 +2047,7 @@ class GreeksFirstOrderTick:
     underlying_date: int
     """Trading date of the underlying price as a YYYYMMDD integer, decoded from the same wire column as `underlying_ms_of_day`. It differs from `date` when the underlying price and the option quote come from different sessions."""
     implied_vol_source: Optional[str]
-    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the response carried no such column."""
+    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the cell was empty or the response carried no such column."""
     expiration: Optional[int]
     """Expiration of the row's contract as a YYYYMMDD integer on a wildcard option response; `None` when the response names a single contract."""
     strike: Optional[float]
@@ -2084,7 +2131,7 @@ class GreeksSecondOrderTick:
     underlying_date: int
     """Trading date of the underlying price as a YYYYMMDD integer, decoded from the same wire column as `underlying_ms_of_day`. It differs from `date` when the underlying price and the option quote come from different sessions."""
     implied_vol_source: Optional[str]
-    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the response carried no such column."""
+    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the cell was empty or the response carried no such column."""
     expiration: Optional[int]
     """Expiration of the row's contract as a YYYYMMDD integer on a wildcard option response; `None` when the response names a single contract."""
     strike: Optional[float]
@@ -2165,7 +2212,7 @@ class GreeksThirdOrderTick:
     underlying_date: int
     """Trading date of the underlying price as a YYYYMMDD integer, decoded from the same wire column as `underlying_ms_of_day`. It differs from `date` when the underlying price and the option quote come from different sessions."""
     implied_vol_source: Optional[str]
-    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the response carried no such column."""
+    """Where `implied_volatility` came from: `own_quote` (the contract's own midpoint), `out_of_the_money` (the out-of-the-money option at the same strike), `interpolated` or `extrapolated` (filled between or past the quoted strikes). `None` when the cell was empty or the response carried no such column."""
     expiration: Optional[int]
     """Expiration of the row's contract as a YYYYMMDD integer on a wildcard option response; `None` when the response names a single contract."""
     strike: Optional[float]
@@ -2218,19 +2265,19 @@ class IndexPriceAtTimeTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Index value at the requested time."""
     date: int
@@ -2310,19 +2357,19 @@ class IntervalQuoteTick:
     bid_size: int
     """NBBO bid size."""
     bid_exchange: Optional[int]
-    """Exchange code of the NBBO bid. `None` when the response carried no such column."""
+    """Exchange code of the NBBO bid. `None` when the cell was empty or the response carried no such column."""
     bid: float
     """NBBO bid price."""
     bid_condition: Optional[int]
-    """Quote condition code on the bid side. `None` when the response carried no such column."""
+    """Quote condition code on the bid side. `None` when the cell was empty or the response carried no such column."""
     ask_size: int
     """NBBO ask size."""
     ask_exchange: Optional[int]
-    """Exchange code of the NBBO ask. `None` when the response carried no such column."""
+    """Exchange code of the NBBO ask. `None` when the cell was empty or the response carried no such column."""
     ask: float
     """NBBO ask price."""
     ask_condition: Optional[int]
-    """Quote condition code on the ask side. `None` when the response carried no such column."""
+    """Quote condition code on the ask side. `None` when the cell was empty or the response carried no such column."""
     date: int
     """Trading date as a YYYYMMDD integer."""
     expiration: Optional[int]
@@ -2682,19 +2729,19 @@ class QuoteTick:
     bid_size: int
     """Last NBBO bid size."""
     bid_exchange: Optional[int]
-    """Exchange code of the NBBO bid. `None` when the response carried no such column."""
+    """Exchange code of the NBBO bid. `None` when the cell was empty or the response carried no such column."""
     bid: float
     """Last NBBO bid price."""
     bid_condition: Optional[int]
-    """Quote condition code on the bid side. `None` when the response carried no such column."""
+    """Quote condition code on the bid side. `None` when the cell was empty or the response carried no such column."""
     ask_size: int
     """Last NBBO ask size."""
     ask_exchange: Optional[int]
-    """Exchange code of the NBBO ask. `None` when the response carried no such column."""
+    """Exchange code of the NBBO ask. `None` when the cell was empty or the response carried no such column."""
     ask: float
     """Last NBBO ask price."""
     ask_condition: Optional[int]
-    """Quote condition code on the ask side. `None` when the response carried no such column."""
+    """Quote condition code on the ask side. `None` when the cell was empty or the response carried no such column."""
     date: int
     """Trading date as a YYYYMMDD integer."""
     expiration: Optional[int]
@@ -2716,6 +2763,44 @@ class QuoteTick:
 class QuoteTickList(_TickList[QuoteTick]):
     """Typed list of `QuoteTick` rows, returned by every market-data endpoint whose
     response is `QuoteTick`.
+    """
+
+
+@final
+class Split:
+    """Split. One split event of a symbol.
+
+    A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` `SD`. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` `CONSD`.
+    """
+
+    def __new__(
+        cls,
+        *,
+        effective_date: int = ...,
+        before_shares: float = ...,
+        after_shares: float = ...,
+        split_ratio: float = ...,
+        event_code: str = ...,
+    ) -> Split: ...
+
+    effective_date: int
+    """Effective date of the split as a YYYYMMDD integer. The range filter and sort key."""
+    before_shares: float
+    """Number of shares before the split."""
+    after_shares: float
+    """Number of shares after the split."""
+    split_ratio: float
+    """Shares before the split divided by shares after it."""
+    event_code: str
+    """Split direction: `SD` for a forward split, `CONSD` for a reverse split."""
+
+    def __repr__(self) -> str: ...
+
+
+@final
+class SplitList(_TickList[Split]):
+    """Typed list of `Split` rows, returned by every market-data endpoint whose
+    response is `Split`.
     """
 
 
@@ -2772,19 +2857,19 @@ class TradeGreeksAllTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     delta: float
@@ -2905,19 +2990,19 @@ class TradeGreeksFirstOrderTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     delta: float
@@ -3004,19 +3089,19 @@ class TradeGreeksImpliedVolatilityTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     implied_volatility: float
@@ -3096,19 +3181,19 @@ class TradeGreeksSecondOrderTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     gamma: float
@@ -3197,19 +3282,19 @@ class TradeGreeksThirdOrderTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     speed: float
@@ -3300,19 +3385,19 @@ class TradeQuoteTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     condition_flags: int
@@ -3328,19 +3413,19 @@ class TradeQuoteTick:
     bid_size: int
     """Last NBBO bid size."""
     bid_exchange: Optional[int]
-    """Exchange code of the NBBO bid. `None` when the response carried no such column."""
+    """Exchange code of the NBBO bid. `None` when the cell was empty or the response carried no such column."""
     bid: float
     """NBBO bid at the time of the trade."""
     bid_condition: Optional[int]
-    """Quote condition code on the bid side. `None` when the response carried no such column."""
+    """Quote condition code on the bid side. `None` when the cell was empty or the response carried no such column."""
     ask_size: int
     """Last NBBO ask size."""
     ask_exchange: Optional[int]
-    """Exchange code of the NBBO ask. `None` when the response carried no such column."""
+    """Exchange code of the NBBO ask. `None` when the cell was empty or the response carried no such column."""
     ask: float
     """NBBO ask at the time of the trade."""
     ask_condition: Optional[int]
-    """Quote condition code on the ask side. `None` when the response carried no such column."""
+    """Quote condition code on the ask side. `None` when the cell was empty or the response carried no such column."""
     date: int
     """Trading date as a YYYYMMDD integer."""
     expiration: Optional[int]
@@ -3402,19 +3487,19 @@ class TradeTick:
     sequence: int
     """Exchange-assigned trade sequence number."""
     ext_condition1: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition2: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition3: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     ext_condition4: Optional[int]
-    """Additional trade condition code. `None` when the response carried no such column."""
+    """Additional trade condition code. `None` when the cell was empty or the response carried no such column."""
     condition: Optional[int]
-    """Trade condition code. `None` when the response carried no such column."""
+    """Trade condition code. `None` when the cell was empty or the response carried no such column."""
     size: int
     """Number of contracts or shares traded."""
     exchange: Optional[int]
-    """Exchange code where the trade executed. `None` when the response carried no such column."""
+    """Exchange code where the trade executed. `None` when the cell was empty or the response carried no such column."""
     price: float
     """Trade price."""
     condition_flags: int
@@ -3800,7 +3885,7 @@ class StockHistoryTradeQuoteBuilder(_ChunkedBuilder[TradeQuoteTickList]):
         ...
 
     def use_time_based_trade_quote(self, value: bool) -> Self:
-        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."""
+        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."""
         ...
 
 
@@ -5001,7 +5086,7 @@ class OptionHistoryTradeQuoteBuilder(_ChunkedBuilder[TradeQuoteTickList]):
         ...
 
     def use_time_based_trade_quote(self, value: bool) -> Self:
-        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp. Defaults to true, matching the terminal, which sends true when the value is omitted."""
+        """Affects requests for current-day data only. When true, each trade is matched with a quote by millisecond timestamp, as for historical data. Defaults to false, matching the terminal, which sends false when the value is omitted."""
         ...
 
 
@@ -5407,7 +5492,7 @@ class OptionHistoryTradeGreeksAllBuilder(_ChunkedBuilder[TradeGreeksAllTickList]
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -5484,7 +5569,7 @@ class OptionHistoryBinomialTradeGreeksAllBuilder(_ChunkedBuilder[TradeGreeksAllT
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -5711,7 +5796,7 @@ class OptionHistoryTradeGreeksFirstOrderBuilder(_ChunkedBuilder[TradeGreeksFirst
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -5788,7 +5873,7 @@ class OptionHistoryBinomialTradeGreeksFirstOrderBuilder(_ChunkedBuilder[TradeGre
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6015,7 +6100,7 @@ class OptionHistoryTradeGreeksSecondOrderBuilder(_ChunkedBuilder[TradeGreeksSeco
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -6092,7 +6177,7 @@ class OptionHistoryBinomialTradeGreeksSecondOrderBuilder(_ChunkedBuilder[TradeGr
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6319,7 +6404,7 @@ class OptionHistoryTradeGreeksThirdOrderBuilder(_ChunkedBuilder[TradeGreeksThird
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -6396,7 +6481,7 @@ class OptionHistoryBinomialTradeGreeksThirdOrderBuilder(_ChunkedBuilder[TradeGre
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
     def exercise_style(self, value: Union[str, ExerciseStyle]) -> Self:
@@ -6542,7 +6627,7 @@ class OptionHistoryTradeGreeksImpliedVolatilityBuilder(_ChunkedBuilder[TradeGree
         ...
 
     def perf_boost_intraday(self, value: bool) -> Self:
-        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to false, matching the terminal, which sends false when the value is omitted."""
+        """When true, the underlying price for a current-day query is looked up with 1-second precision instead of millisecond precision, which answers faster. Defaults to true, matching the terminal, which sends true when the value is omitted."""
         ...
 
 
@@ -6878,6 +6963,40 @@ class InterestRateHistoryEodBuilder(_ChunkedBuilder[InterestRateTickList]):
         ...
 
 
+@final
+class CorporateActionDividendBuilder(_ChunkedBuilder[DividendList]):
+    """Fluent builder for :meth:`MarketDataView.corporate_action_dividend`."""
+
+    def symbol(self, value: str) -> Self:
+        """Ticker symbol (e.g. AAPL)"""
+        ...
+
+    def start_date(self, value: Union[str, _date, datetime]) -> Self:
+        """Start date YYYYMMDD"""
+        ...
+
+    def end_date(self, value: Union[str, _date, datetime]) -> Self:
+        """End date YYYYMMDD"""
+        ...
+
+
+@final
+class CorporateActionSplitBuilder(_ChunkedBuilder[SplitList]):
+    """Fluent builder for :meth:`MarketDataView.corporate_action_split`."""
+
+    def symbol(self, value: str) -> Self:
+        """Ticker symbol (e.g. AAPL)"""
+        ...
+
+    def start_date(self, value: Union[str, _date, datetime]) -> Self:
+        """Start date YYYYMMDD"""
+        ...
+
+    def end_date(self, value: Union[str, _date, datetime]) -> Self:
+        """End date YYYYMMDD"""
+        ...
+
+
 class _AsyncMarketData:
     """The awaitable market-data methods of :class:`MarketDataView`, which
     :class:`AsyncClient` forwards. It does not exist at runtime.
@@ -7126,7 +7245,7 @@ class _AsyncMarketData:
         venue: Optional[Union[str, Venue]] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeQuoteTickList]:
         """Fetch combined trade + quote ticks for a stock on a given date.
@@ -7139,7 +7258,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
         - `venue`: `"nqb"`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8025,7 +8144,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeQuoteTickList]:
         """Fetch combined trade + quote ticks for an option contract.
@@ -8041,7 +8160,7 @@ class _AsyncMarketData:
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8270,7 +8389,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksAllTickList]:
         """Fetch all Greeks on each trade for an option contract.
@@ -8287,7 +8406,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8314,7 +8433,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksAllTickList]:
@@ -8334,7 +8453,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8450,7 +8569,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksFirstOrderTickList]:
         """Fetch first-order Greeks on each trade for an option contract.
@@ -8467,7 +8586,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8494,7 +8613,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksFirstOrderTickList]:
@@ -8514,7 +8633,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8630,7 +8749,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksSecondOrderTickList]:
         """Fetch second-order Greeks on each trade for an option contract.
@@ -8647,7 +8766,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8674,7 +8793,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksSecondOrderTickList]:
@@ -8694,7 +8813,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8810,7 +8929,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksThirdOrderTickList]:
         """Fetch third-order Greeks on each trade for an option contract.
@@ -8827,7 +8946,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8854,7 +8973,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksThirdOrderTickList]:
@@ -8874,7 +8993,7 @@ class _AsyncMarketData:
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -8941,7 +9060,7 @@ class _AsyncMarketData:
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> Awaitable[TradeGreeksImpliedVolatilityTickList]:
         """Fetch implied volatility on each trade for an option contract.
@@ -8957,7 +9076,7 @@ class _AsyncMarketData:
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
@@ -9409,6 +9528,42 @@ class _AsyncMarketData:
         """
         ...
 
+    def corporate_action_dividend_async(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Awaitable[DividendList]:
+        """Fetch the dividend events of a symbol across a date range.
+
+        - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
+        - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+
+
+        Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+        """
+        ...
+
+    def corporate_action_split_async(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Awaitable[SplitList]:
+        """Fetch the split events of a symbol across a date range.
+
+        - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
+        - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+
+
+        Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+        """
+        ...
+
 
 @final
 class MarketDataView(_AsyncMarketData):
@@ -9704,7 +9859,7 @@ class MarketDataView(_AsyncMarketData):
         venue: Optional[Union[str, Venue]] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
         """Fetch combined trade + quote ticks for a stock on a given date.
@@ -9717,7 +9872,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
         - `venue`: `"nqb"`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
         """
         ...
 
@@ -10740,7 +10895,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        use_time_based_trade_quote: Optional[bool] = True,
+        use_time_based_trade_quote: Optional[bool] = False,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
         """Fetch combined trade + quote ticks for an option contract.
@@ -10756,7 +10911,7 @@ class MarketDataView(_AsyncMarketData):
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
-        - `use_time_based_trade_quote`: `true`
+        - `use_time_based_trade_quote`: `false`
         """
         ...
 
@@ -11019,7 +11174,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksAllTickList:
         """Fetch all Greeks on each trade for an option contract.
@@ -11036,7 +11191,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11068,7 +11223,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksAllTickList:
@@ -11088,7 +11243,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11219,7 +11374,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksFirstOrderTickList:
         """Fetch first-order Greeks on each trade for an option contract.
@@ -11236,7 +11391,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11268,7 +11423,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksFirstOrderTickList:
@@ -11288,7 +11443,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11419,7 +11574,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksSecondOrderTickList:
         """Fetch second-order Greeks on each trade for an option contract.
@@ -11436,7 +11591,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11468,7 +11623,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksSecondOrderTickList:
@@ -11488,7 +11643,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11619,7 +11774,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksThirdOrderTickList:
         """Fetch third-order Greeks on each trade for an option contract.
@@ -11636,7 +11791,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11668,7 +11823,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         exercise_style: Optional[Union[str, ExerciseStyle]] = None,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksThirdOrderTickList:
@@ -11688,7 +11843,7 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `binomial_steps`: `101`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -11765,7 +11920,7 @@ class MarketDataView(_AsyncMarketData):
         strike_range: Optional[int] = None,
         start_date: Optional[Union[str, date, datetime]] = None,
         end_date: Optional[Union[str, date, datetime]] = None,
-        perf_boost_intraday: Optional[bool] = False,
+        perf_boost_intraday: Optional[bool] = True,
         timeout_ms: Optional[int] = None,
     ) -> TradeGreeksImpliedVolatilityTickList:
         """Fetch implied volatility on each trade for an option contract.
@@ -11781,7 +11936,7 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
-        - `perf_boost_intraday`: `false`
+        - `perf_boost_intraday`: `true`
         """
         ...
 
@@ -12317,6 +12472,54 @@ class MarketDataView(_AsyncMarketData):
         end_date: Union[str, date, datetime],
     ) -> InterestRateHistoryEodBuilder:
         """Fluent builder for `interest_rate_history_eod`. Chain the optional setters, then call `.list()` (or `.list_async()`) to execute; the returned typed list wrapper exposes `.to_list()` / `.to_arrow()` / `.to_pandas()` / `.to_polars()`."""
+        ...
+
+    def corporate_action_dividend(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> DividendList:
+        """Fetch the dividend events of a symbol across a date range.
+
+        - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
+        - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+        """
+        ...
+
+    def corporate_action_dividend_builder(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+    ) -> CorporateActionDividendBuilder:
+        """Fluent builder for `corporate_action_dividend`. Chain the optional setters, then call `.list()` (or `.list_async()`) to execute; the returned typed list wrapper exposes `.to_list()` / `.to_arrow()` / `.to_pandas()` / `.to_polars()`."""
+        ...
+
+    def corporate_action_split(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> SplitList:
+        """Fetch the split events of a symbol across a date range.
+
+        - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
+        - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+        """
+        ...
+
+    def corporate_action_split_builder(
+        self,
+        symbol: str,
+        start_date: Union[str, date, datetime],
+        end_date: Union[str, date, datetime],
+    ) -> CorporateActionSplitBuilder:
+        """Fluent builder for `corporate_action_split`. Chain the optional setters, then call `.list()` (or `.list_async()`) to execute; the returned typed list wrapper exposes `.to_list()` / `.to_arrow()` / `.to_pandas()` / `.to_polars()`."""
         ...
 
 # --- END GENERATED MARKET DATA VIEW ---
