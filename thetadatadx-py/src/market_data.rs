@@ -142,7 +142,7 @@ macro_rules! py_call_field {
 /// The sentence a `#[bands]` endpoint's stream docs add on fan-out.
 macro_rules! py_fan_out {
     (bands) => {
-        "Under `bulk_fetch = \"auto\"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (`bulk_fetch = \"off\"` restores it). "
+        "Under `bulk_fetch = \"auto\"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, and each sub-request holds whole days of whole contracts and delivers its own chunks in the server's order, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (`bulk_fetch = \"off\"` restores it). "
     };
     () => { "" };
 }

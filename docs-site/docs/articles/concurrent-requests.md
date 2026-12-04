@@ -40,9 +40,12 @@ from thetadatadx import AsyncClient
 client = AsyncClient.from_file("creds.txt")
 
 async def pull(day):
-    return await client.stock_history_trade_async("AAPL", day)
+    return await client.stock_history_trade_async("AAPL", date=day)
 
-results = asyncio.run(asyncio.gather(*(pull(d) for d in days)))
+async def main():
+    return await asyncio.gather(*(pull(d) for d in days))
+
+results = asyncio.run(main())
 ```
 
 With a pool of eight, eight of those requests run concurrently and the rest wait their turn. With a pool of one, they run one at a time. Same code either way.

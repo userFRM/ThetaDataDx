@@ -110,7 +110,7 @@ client
     .await?;
 ```
 
-Because pieces stream in parallel, chunks from different pieces interleave. Sort on your side if you need a specific order.
+Because pieces stream in parallel, chunks from different pieces interleave. Each piece holds whole days of whole contracts and delivers its own chunks in the server's order, so the rows of one contract on one day always arrive in the order one request returns them. See [Row order](#row-order) before you sort.
 
 ### Which to use
 
@@ -121,7 +121,23 @@ Both shard and window the same way. Buffered spends extra client-side work assem
 
 ## The same rows either way
 
-With bulk fetch on, a pull returns the same rows as one request. A concrete single contract comes back byte-for-byte identical to a single request. A full chain comes back in a deterministic canonical order (ascending expiration, then strike, then calls before puts, in trading-time order within each contract). Set `bulk_fetch = "off"` if you want the server's own ordering instead.
+With bulk fetch on, a pull returns the same rows as one request. A single contract, a stock or an index comes back byte-for-byte identical to a single request. A full chain comes back in a deterministic canonical order: ascending expiration, then strike, then calls before puts, with each contract's rows in the order one request returns them. Set `bulk_fetch = "off"` if you want the server's own ordering of the chain's contracts instead.
+
+### Row order
+
+Rows arrive in the order ThetaData received them, and the server does not re-sort them. Timestamps have millisecond resolution and can occasionally step back a few milliseconds in that order, and on a busy option contract many quotes share their millisecond with another quote. Trades carry a sequence number; quotes carry none, so for quotes the received order is the only order there is within a millisecond, and the SDK keeps it:
+
+- With bulk fetch off, rows arrive in the server's order, buffered or streamed.
+- With bulk fetch on, a buffered result keeps each contract's rows in the server's order, and a chain comes back in the canonical contract order above.
+- When streaming with bulk fetch on, chunks of different pieces interleave, while each piece's chunks stay in order. Every piece holds whole days of whole contracts, so a stable sort on the date within each contract restores the server's order.
+
+If you need rows in time order, sort stably on the date and then `ms_of_day` within each contract, so rows that share a millisecond keep the order they arrived in. An unstable sort can reorder them, and nothing in the rows can put them back.
+
+```python
+df = lst.to_polars().sort(["expiration", "strike", "right", "date", "ms_of_day"], maintain_order=True)
+```
+
+In pandas, pass `kind="stable"` to `sort_values`.
 
 ## Configuration reference
 

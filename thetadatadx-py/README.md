@@ -108,7 +108,9 @@ con.sql("SELECT AVG(close) FROM eod").show()
 
 List endpoints (`stock_list_symbols`, `option_list_expirations`, …) return a `StringList` with the same terminals; the single column is named by the endpoint (`symbol`, `expiration`, …). Empty results still convert to a zero-row frame with the full typed schema.
 
-For multi-day backfills, stream the response instead of buffering it. The builders of the history, at-time and flat-file endpoints, and of `option_list_contracts`, expose `.stream(handler)` / `.stream_async(handler)` beside the buffered `.list()` / `.list_async()` every builder has; the handler is called once per chunk with the same typed list a whole result returns, whose frames lead with each row's root when the response carries roots, and the previous chunk is freed before the next is fetched, so peak memory stays flat regardless of total size:
+## Pulling large tick history
+
+A plain method such as `option_history_quote(...)`, like a builder's `.list()`, returns the whole response as one typed list held in memory. For multi-day backfills and tick history, stream the response instead. The builders of the history, at-time and flat-file endpoints, and of `option_list_contracts`, expose `.stream(handler)` / `.stream_async(handler)` beside the buffered `.list()` / `.list_async()` every builder has; the handler is called once per chunk with the same typed list a whole result returns, whose frames lead with each row's root when the response carries roots, and the previous chunk is freed before the next is fetched, so peak memory stays flat regardless of total size:
 
 ```python
 def on_chunk(ticks):
@@ -120,6 +122,42 @@ def on_chunk(ticks):
     .strike_range(5)
     .stream(on_chunk))
 ```
+
+To pull many contracts, issue them all at once with `.stream_async(handler)` and `asyncio.gather`. Each handler runs on a worker thread, one chunk at a time, so give every contract its own file and share nothing between handlers:
+
+```python
+import asyncio
+import pyarrow.parquet as pq   # pip install thetadatadx-py[arrow]
+
+async def pull(strike, right):
+    writer = None
+
+    def on_chunk(ticks):
+        nonlocal writer
+        if len(ticks) == 0:
+            return
+        table = ticks.to_arrow()
+        if writer is None:
+            writer = pq.ParquetWriter(f"QQQ_20260515_{strike}_{right}.parquet", table.schema)
+        writer.write_table(table)
+
+    await (client.market_data.option_history_quote_builder("QQQ", "20260515").date("20260515")
+        .strike(strike).right(right).interval("tick")
+        .stream_async(on_chunk))
+    if writer is not None:
+        writer.close()
+
+async def main():
+    await asyncio.gather(*(pull(strike, right)
+                           for strike in ("480", "485", "490")
+                           for right in ("call", "put")))
+
+asyncio.run(main())
+```
+
+Requests beyond your concurrent-request pool queue inside the client and start as slots free up (see [Concurrent Requests](https://userfrm.github.io/ThetaDataDx/articles/concurrent-requests)), so launching every contract at once is safe and no thread pool is needed. Wrapping the plain methods in a thread pool of your own instead holds every worker's whole response in memory at the same time, so memory grows with each worker.
+
+Rows arrive in the order ThetaData received them. Quotes carry no sequence number, and their millisecond timestamps can occasionally step back in that order, so for quotes that share a millisecond the received order is the only order there is: keep it. With `bulk_fetch = "auto"`, a buffered result keeps each contract's rows in that order. A streamed pull interleaves the chunks of its concurrent pieces, but each piece holds whole days of whole contracts and delivers its chunks in order, so a stable sort on the date within each contract restores the server's order. If you need time order, sort stably on the date and `ms_of_day` within each contract (`maintain_order=True` in polars, `kind="stable"` in pandas), so rows that share a millisecond keep the order they arrived in. [Row order](https://userfrm.github.io/ThetaDataDx/articles/bulk-downloads#row-order) has the details.
 
 ## Streaming
 

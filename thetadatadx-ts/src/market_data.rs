@@ -238,7 +238,7 @@ macro_rules! ts_endpoint {
     // that its chunks then interleave.
     (@stream buffered $($rest:tt)*) => {};
     (@stream chunked [bands] $($rest:tt)*) => {
-        ts_endpoint! { @stream_method "Under `bulkFetch = \"auto\"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = \"off\"` to restore it). " $($rest)* }
+        ts_endpoint! { @stream_method "Under `bulkFetch = \"auto\"` a large history pull may fan out across concurrent sub-requests: every chunk is still delivered exactly once, and each sub-request holds whole days of whole contracts and delivers its own chunks in the server's order, but chunks from different sub-requests interleave in arrival order rather than the single-stream order (set `bulkFetch = \"off\"` to restore it). " $($rest)* }
     };
     (@stream chunked [] $($rest:tt)*) => {
         ts_endpoint! { @stream_method "" $($rest)* }
