@@ -1,26 +1,36 @@
 //! Automatic sharding of large history pulls.
 //!
-//! One logical query becomes N disjoint sub-requests along a filter
-//! axis (date band, time band, expiration), dispatched concurrently
-//! across the channel pool. Date and time bands are cut from the request
-//! shape alone — equal wall-clock duration on the time axis, equal day
-//! count on the date axis — never from a sizing query. Balance is equal
-//! span, not equal rows: a deliberate trade that costs zero extra
-//! round-trips and zero per-endpoint tuning, and the concurrency win
-//! dominates the residual row imbalance between bands. The one exception
-//! is a one-day quoted chain over every expiration: a time band cannot cut
-//! its bars, and every time band of its quote ticks still carries the
-//! whole chain. It lists the day's contracts first (one request) and fans
-//! out one request per expiration (see `resolve_plan`). The buffered `.await` path merges the shard
-//! responses back into exactly the rows the single-stream response would
-//! have carried — in the exact server order for single-contract / stock /
-//! index pulls, in a deterministic canonical contract order for chains
-//! (see `merge_typed_in_order`). The chunk-streaming `.stream*` path forwards
-//! each band's chunks to the user handler as they arrive — no merge, no
-//! materialize — so chunks from different bands interleave in arrival
-//! order (see `join_streaming_shards`). The server's per-account send
-//! rate caps a single stream well below the account's aggregate budget,
-//! so the fan-out multiplies bulk throughput without exceeding the
+//! One logical query becomes N disjoint sub-requests, dispatched
+//! concurrently across the channel pool. Every band holds whole days of
+//! whole contracts:
+//!
+//! - A multi-day range cuts into date bands of equal day count, from the
+//!   request shape alone, never from a sizing query. Balance is equal
+//!   span, not equal rows: a deliberate trade that costs zero extra
+//!   round-trips and zero per-endpoint tuning.
+//! - A single day never cuts its window. Rows arrive in the order the
+//!   server received them, their millisecond timestamps can step back in
+//!   that order, and a quote carries no sequence number, so a band edge
+//!   cut by timestamp would put a row received late ahead of rows received
+//!   before it, an order nothing in the rows can restore. An interval bar
+//!   accumulates from the window start, so a band starting mid-window
+//!   would also change its values. A single day therefore splits only an
+//!   option chain, by contract: a chain over both rights into a call band
+//!   and a put band, and a chain over every expiration that the server
+//!   serves whole into one band per expiration, after listing the day's
+//!   contracts (see `resolve_plan`).
+//!
+//! The buffered `.await` path merges the shard responses back into exactly
+//! the rows the single-stream response would have carried: in the exact
+//! server order for single-contract / stock / index pulls, and for chains
+//! in a deterministic canonical contract order with each contract's rows
+//! in server order (see `merge_typed_in_order`). The chunk-streaming
+//! `.stream*` path forwards each band's chunks to the user handler as they
+//! arrive, with no merge and no materialize, so chunks from different
+//! bands interleave in arrival order while each band's own chunks stay in
+//! server order (see `join_streaming_shards`). The server's per-account
+//! send rate caps a single stream well below the account's aggregate
+//! budget, so the fan-out multiplies bulk throughput without exceeding the
 //! pool's concurrent-request budget.
 //!
 //! # Flow (buffered `.await` path)
@@ -28,8 +38,8 @@
 //! 1. The generated builder assembles its wire parameters once and
 //!    projects them into a `ShardQuery`.
 //! 2. `auto_plan` applies the [`BulkFetchPolicy`], the shardable-endpoint
-//!    gate, axis selection, and the equal-span band cut — pure
-//!    computation, no request issued. Anything that does not clearly
+//!    gate, axis selection, and the band cut: pure computation, no
+//!    request issued. Anything that does not clearly
 //!    benefit resolves to `None` and runs on today's single stream,
 //!    byte-identical. `resolve_plan` then runs the contract list of an
 //!    expiration split, the only plan that needs one.
@@ -225,8 +235,9 @@ pub fn split_date_range(start: &str, end: &str) -> Result<Vec<(String, String)>,
 enum ShardAxis {
     /// Contiguous inclusive `start_date ..= end_date` sub-ranges.
     Date,
-    /// Intraday `start_time ..= end_time` bands within one trading day.
-    Time,
+    /// One trading day, split by contract: an option chain by right or by
+    /// expiration, every band over the query's whole window.
+    Contract,
 }
 
 /// One shard's filter override. Applied onto a clone of the original wire
@@ -242,32 +253,24 @@ pub enum ShardBand {
         start_date: String,
         /// Inclusive band end (`YYYYMMDD`).
         end_date: String,
-        /// Contract-side override for an option-chain fan-out, mirroring
-        /// [`Self::Time`]'s `right`: `Some("call")` / `Some("put")` restricts
-        /// the band to half the chain so the server assembles half the
-        /// contracts per band. `None` for every non-chain band, which leaves
-        /// the query's own `right` untouched.
+        /// Contract-side override for an option-chain fan-out:
+        /// `Some("call")` / `Some("put")` restricts the band to half the
+        /// chain so the server assembles half the contracts per band (the
+        /// chain's real cost). `None` for every non-chain band, which
+        /// leaves the query's own `right` untouched.
         right: Option<String>,
     },
-    /// Inclusive intraday window (`HH:MM:SS.mmm`, both ends), matching the
-    /// server's inclusive `start_time` / `end_time` semantics at
-    /// millisecond resolution. Adjacent bands abut at `end + 1 ms`.
-    Time {
-        /// Inclusive band start (`HH:MM:SS.mmm`).
-        start_time: String,
-        /// Inclusive band end (`HH:MM:SS.mmm`).
-        end_time: String,
-        /// Contract-side override for an option-chain fan-out: `Some("call")`
-        /// / `Some("put")` restricts the band to half the chain so the
-        /// server assembles half the contracts per band (the chain's real
-        /// cost). `None` for every non-chain band, which leaves the
-        /// query's own `right` untouched.
-        right: Option<String>,
+    /// One side of a one-day option chain over the query's whole window.
+    /// A single day never cuts its window, so a chain over both rights
+    /// splits into a `call` band and a `put` band.
+    Right {
+        /// The band's right, `call` or `put`.
+        right: String,
     },
-    /// One expiration of an option chain over the query's whole window.
-    /// A one-day quoted chain splits this way: each bar accumulates from
-    /// the window start, so a time band would change it, and every time
-    /// band of its quote ticks still carries the whole chain.
+    /// One expiration of a one-day option chain over the query's whole
+    /// window: how a chain over every expiration splits when the server
+    /// serves it whole, as it does quotes at any interval and Greeks at a
+    /// minute or more.
     Expiration {
         /// The band's expiration (`YYYYMMDD`).
         expiration: String,
@@ -277,7 +280,7 @@ pub enum ShardBand {
     },
 }
 
-/// An equal-span fan-out plan for one logical history query: the
+/// A fan-out plan for one logical history query: the
 /// per-shard band overrides, in output order.
 ///
 /// The automatic bulk-fetch path applies each band to a clone of the
@@ -457,7 +460,7 @@ pub(crate) enum ShardDecline {
     /// Endpoint is not marked `#[bands]` in the endpoint table.
     UnlistedEndpoint,
     /// The request shape offers no cut axis (no multi-day range and no
-    /// single-day intraday window).
+    /// single day with an intraday window).
     NoAxis,
     /// Resolved fan-out width `< 2` — nothing to fan out across.
     WidthUnderTwo,
@@ -467,18 +470,10 @@ pub(crate) enum ShardDecline {
     /// Bounded-interval single-contract pull whose bar grid provably
     /// stays under [`SHARD_MIN_GRID_ROWS`].
     SmallGrid,
-    /// Window too narrow for two bands of [`MIN_SHARD_BAND_MS`].
-    NarrowWindow,
-    /// Bounded-interval query on the time axis. Interval bars
-    /// accumulate from the request's own window start — cumulative vwap
-    /// on OHLC bars, last-tick carry on quote / greeks bars — so any
-    /// mid-window band seam re-anchors that accumulation and changes
-    /// bar VALUES even when the row count matches; a time-banded pull
-    /// cannot reproduce the single stream. Tick pulls carry no bars and
-    /// time-shard freely; date bands are unaffected (bars re-anchor at
-    /// each day's own window start either way), and a chain still splits
-    /// by expiration or right over the whole window.
-    IntervalBars,
+    /// A single day that is not an option chain over both rights or over
+    /// every expiration the server serves whole: it has no contract split,
+    /// and a single day never cuts its window (see the module docs).
+    NoContractSplit,
     /// Pull issued from inside this client's own streaming delivery
     /// handler: the outer pull holds the request pool until the handler
     /// returns, so extra bands could only queue behind permits that
@@ -494,8 +489,7 @@ impl ShardDecline {
             Self::WidthUnderTwo => "fan-out width under two",
             Self::MalformedWindow => "band window does not parse",
             Self::SmallGrid => "bar grid provably small",
-            Self::NarrowWindow => "window too narrow for two bands",
-            Self::IntervalBars => "bounded-interval bars anchor to the window start",
+            Self::NoContractSplit => "a single day splits only an option chain, by contract",
             Self::InsideDeliveryHandler => "issued inside the client's streaming delivery handler",
         }
     }
@@ -510,9 +504,7 @@ impl ShardDecline {
 /// stream finishes within about one server prepare interval of a
 /// fan-out, so sharding cannot win. Chain cross-products and
 /// tick-interval pulls have no such ceiling and band the range on the
-/// window alone. (The time axis never gets this far with a bounded
-/// interval: it splits a chain by expiration or right over the whole
-/// window and declines everything else as [`ShardDecline::IntervalBars`].)
+/// window alone.
 const SHARD_MIN_GRID_ROWS: u64 = 10_000_000;
 
 /// Row estimate below which a listed one-day chain keeps its fallback bands
@@ -520,13 +512,6 @@ const SHARD_MIN_GRID_ROWS: u64 = 10_000_000;
 /// seconds on a few streams, and the extra round trips of dozens of small
 /// requests would add back what the wider fan-out saves.
 const EXPIRATION_SPLIT_MIN_ROWS: u64 = 1_000_000;
-
-/// Minimum wall-clock span of one time band (five minutes). The server
-/// spends a roughly fixed prepare interval per request before the first
-/// byte, so a band much narrower than this pays fan-out overhead without
-/// meaningful work to parallelize; a window that cannot yield at least
-/// two such bands stays on the single stream.
-const MIN_SHARD_BAND_MS: i64 = 5 * 60_000;
 
 /// Regular-session window (09:30–16:00 ET): the per-day bar-grid span
 /// the small-pull gate assumes when the query itself carries no
@@ -567,18 +552,6 @@ fn parse_ms_of_day(s: &str) -> Option<i64> {
         return None;
     }
     Some(((hours * 60 + minutes) * 60 + seconds) * 1_000 + millis)
-}
-
-/// Format milliseconds since midnight as the wire-canonical
-/// `HH:MM:SS.mmm`.
-fn format_hms(ms: i64) -> String {
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        ms / 3_600_000,
-        (ms % 3_600_000) / 60_000,
-        (ms % 60_000) / 1_000,
-        ms % 1_000
-    )
 }
 
 /// Interval width in ms. `None` for `tick` (or anything unrecognised,
@@ -634,7 +607,7 @@ fn date_span_days(q: &ShardQuery) -> Option<i64> {
 /// every row) — and the merged result could no longer tell the call
 /// rows from the put rows. The unsharded request keeps
 /// `right = "both"` on the wire and receives the identity column; so
-/// does every time / date band cut from it.
+/// does every date band cut from it.
 fn chain_cross_product(q: &ShardQuery) -> bool {
     q.expiration.is_some()
         && (q.expiration.as_deref() == Some("*") || q.strike.as_deref().is_none_or(|s| s == "*"))
@@ -644,7 +617,7 @@ fn chain_cross_product(q: &ShardQuery) -> bool {
 /// `call` band and a `put` band actually halves the contract set. A chain
 /// already pinned to one right (`right = "call"` / `"put"` with a strike
 /// wildcard, or a multi-expiration single-right pull) has nothing to split
-/// on this axis and takes the time split instead. The `out_of_the_money`
+/// on this axis. The `out_of_the_money`
 /// implied-volatility method reads each strike's volatility from the other
 /// side, so the server refuses it on anything but `right = both`.
 fn splittable_by_right(q: &ShardQuery) -> bool {
@@ -661,8 +634,8 @@ fn splittable_by_right(q: &ShardQuery) -> bool {
 /// refuses an every-expiration OHLC chain, and an every-expiration Greeks
 /// chain below a minute, and one request per expiration would answer a
 /// pull the single stream cannot. Trades are not among them: a trade chain
-/// is sparse enough that one request per expiration costs more round trips
-/// than the time bands it replaces.
+/// is sparse, so one request per expiration would spend its time on
+/// per-request overhead; it splits by right alone.
 fn chain_listing(endpoint: &str, q: &ShardQuery, window_ms: i64) -> Option<ChainListing> {
     let greeks = endpoint.starts_with("option_history_greeks_")
         || endpoint.starts_with("option_history_binomial_greeks_");
@@ -741,11 +714,9 @@ fn is_tick_pull(q: &ShardQuery) -> bool {
     })
 }
 
-/// Pick the shard axis for a query shape, if any.
-///
-/// Priority mirrors the balance the axes deliver: a multi-day range cuts
-/// into date bands; a single trading day with an intraday window cuts into
-/// time bands (the headline case — dates cannot split one day).
+/// Pick the shard axis for a query shape, if any: a multi-day range cuts
+/// into date bands; a single trading day with an intraday window splits by
+/// contract, since dates cannot split one day and its window is never cut.
 fn select_axis(q: &ShardQuery) -> Option<ShardAxis> {
     let span = date_span_days(q);
     if q.date.is_none() && span.is_some_and(|d| d >= 2) {
@@ -761,37 +732,9 @@ fn select_axis(q: &ShardQuery) -> Option<ShardAxis> {
         return None;
     }
     if q.start_time.is_some() && q.end_time.is_some() {
-        return Some(ShardAxis::Time);
+        return Some(ShardAxis::Contract);
     }
     None
-}
-
-/// Materialize `n` equal-duration time bands over the inclusive window
-/// `[start_ms, end_ms]`. Caller guarantees `1 <= n <= window_ms`.
-///
-/// Bands are inclusive `[start, end]` wire windows at millisecond
-/// resolution: band `k` ends 1 ms before band `k + 1` starts, so every
-/// tick lands in exactly one band. The server treats `start_time` /
-/// `end_time` as inclusive at millisecond resolution — verified live:
-/// adjacent inclusive bands built this way reproduce the single
-/// stream's row count exactly on full-day chain pulls. The first band
-/// starts at the query's own `start_time` and the last ends at its
-/// `end_time`; band durations differ by at most 1 ms.
-///
-/// Only tick pulls cut the window into more than one band: interval
-/// bars accumulate from the request's window start and any mid-window
-/// seam would change bar values (see [`ShardDecline::IntervalBars`]),
-/// so a bounded-interval chain takes whole-window bands, one per right or
-/// per expiration.
-fn time_bands(start_ms: i64, end_ms: i64, n: i64, right: Option<&str>) -> Vec<ShardBand> {
-    let window = end_ms - start_ms + 1;
-    (0..n)
-        .map(|k| ShardBand::Time {
-            start_time: format_hms(start_ms + window * k / n),
-            end_time: format_hms(start_ms + window * (k + 1) / n - 1),
-            right: right.map(str::to_owned),
-        })
-        .collect()
 }
 
 /// Materialize `n` equal-day-count date bands over the inclusive day
@@ -800,8 +743,7 @@ fn time_bands(start_ms: i64, end_ms: i64, n: i64, right: Option<&str>) -> Vec<Sh
 /// covering the query's range exactly once, matching the server's
 /// inclusive date semantics; band day counts differ by at most one.
 /// `right` restricts every band to one side of an option chain (`Some`)
-/// or leaves the query's own `right` untouched (`None`), mirroring
-/// [`time_bands`].
+/// or leaves the query's own `right` untouched (`None`).
 fn date_bands(start_ord: i64, end_ord: i64, n: i64, right: Option<&str>) -> Vec<ShardBand> {
     let days = end_ord - start_ord + 1;
     (0..n)
@@ -902,8 +844,8 @@ pub(crate) fn auto_plan(
     match planned {
         Ok(p) => {
             let axis = match p.bands.first() {
-                Some(ShardBand::Time { .. }) => "time",
                 Some(ShardBand::Date { .. }) => "date",
+                Some(ShardBand::Right { .. }) => "right",
                 Some(ShardBand::Expiration { .. }) => "expiration",
                 None if p.listing.is_some() => "expiration",
                 None => "none",
@@ -969,25 +911,21 @@ pub(crate) async fn resolve_plan(
 /// Build the shard plan for `endpoint` and `q` at fan-out width `width`,
 /// from the request shape alone — pure computation, no request issued.
 ///
-/// Sharding splits a large history pull into equal wall-clock bands —
-/// equal duration along the time axis, equal day count along the date
-/// axis — run concurrently; it never issues a sizing query. Balance is
-/// equal span, not equal rows: a deliberate trade that costs zero extra
-/// round-trips and zero per-endpoint tuning, and the concurrency win
-/// dominates the residual row imbalance between bands. A one-day bar
+/// A multi-day range splits into date bands of equal day count, run
+/// concurrently; it never issues a sizing query. Balance is equal span,
+/// not equal rows: a deliberate trade that costs zero extra round-trips
+/// and zero per-endpoint tuning. A single day splits only an option chain,
+/// by contract over the whole window (see the module docs); a one-day
 /// chain over every expiration returns a listing step with its fallback
 /// bands, which [`resolve_plan`] completes.
 ///
-/// Used by [`auto_plan`]. Declines — the query should stay on a single
-/// stream — carry the gate that fired ([`ShardDecline`], logged by
-/// `auto_plan`):
+/// Used by [`auto_plan`]. Declines (the query stays on a single stream)
+/// carry the gate that fired ([`ShardDecline`], logged by `auto_plan`):
 /// an endpoint outside the shardable set, a shape with no cut axis,
-/// `width < 2`, a window too narrow for two bands of
-/// [`MIN_SHARD_BAND_MS`], a bounded-interval pull on the time axis that
-/// is neither a both-rights nor an every-expiration chain (bar values
-/// anchor to the window start — [`ShardDecline::IntervalBars`]), or a
-/// bounded-interval single-contract date-axis pull whose bar grid
-/// provably stays under [`SHARD_MIN_GRID_ROWS`].
+/// `width < 2`, a single day that is not a chain over both rights or every
+/// expiration ([`ShardDecline::NoContractSplit`]), or a bounded-interval
+/// single-contract date-axis pull whose bar grid provably stays under
+/// [`SHARD_MIN_GRID_ROWS`].
 fn plan_query(endpoint: &str, q: &ShardQuery, width: usize) -> Result<ShardPlan, ShardDecline> {
     if !is_shardable_history_endpoint(endpoint) {
         return Err(ShardDecline::UnlistedEndpoint);
@@ -1012,78 +950,35 @@ fn plan_query(endpoint: &str, q: &ShardQuery, width: usize) -> Result<ShardPlan,
     // axis.
     let window = ShardDecline::MalformedWindow;
     match axis {
-        ShardAxis::Time => {
+        ShardAxis::Contract => {
             let start_ms = parse_ms_of_day(q.start_time.as_deref().ok_or(window)?).ok_or(window)?;
             let end_ms = parse_ms_of_day(q.end_time.as_deref().ok_or(window)?).ok_or(window)?;
             if end_ms <= start_ms {
                 return Err(window);
             }
-            // Interval bars accumulate from the request's own window
-            // start (cumulative vwap on OHLC bars, last-tick carry on
-            // quote / greeks bars), so any mid-window band seam
-            // re-anchors that accumulation and changes bar VALUES even
-            // when the row count matches — a time-banded pull cannot
-            // reproduce the single stream, chains included. Only tick
-            // pulls time-shard; anything else — a bounded interval or
-            // an unrecognized spelling (the single stream is always
-            // correct, and a fan-out is only ever a performance
-            // transform) — stays on the single stream. A both-rights
-            // chain still splits into a call band and a put band over
-            // the whole window: no seam, and each contract's bars are
-            // its own.
-            //
-            // An every-expiration chain goes further: one request per
-            // expiration (and right) over the whole window, also seamless.
-            // Which expirations exist that day is not in the request, so the
-            // plan carries a listing step that reads them first. Its quote
-            // ticks split the same way, and the bands below become the
-            // fallback.
+            // The window is never cut: ticks would lose their arrival order
+            // at a seam, and bars their values (see the module docs). Each
+            // band is whole contracts over the whole window. A both-rights
+            // chain splits into a call band and a put band. An
+            // every-expiration chain the server serves whole goes further,
+            // one request per expiration (and right); which expirations
+            // exist that day is not in the request, so the plan carries a
+            // listing step that reads them first, and the right bands become
+            // the fallback.
             let listing = chain_listing(endpoint, q, end_ms - start_ms);
-            if !is_tick_pull(q) {
-                let mut bands = Vec::new();
-                if splittable_by_right(q) {
-                    bands = time_bands(start_ms, end_ms, 1, Some("call"));
-                    bands.extend(time_bands(start_ms, end_ms, 1, Some("put")));
-                }
-                if bands.is_empty() && listing.is_none() {
-                    return Err(ShardDecline::IntervalBars);
-                }
-                return Ok(ShardPlan { bands, listing });
+            let bands = if splittable_by_right(q) {
+                ["call", "put"]
+                    .map(|right| ShardBand::Right {
+                        right: right.to_owned(),
+                    })
+                    .to_vec()
+            } else {
+                Vec::new()
+            };
+            if bands.is_empty() && listing.is_none() {
+                return Err(ShardDecline::NoContractSplit);
             }
-            // A chain cross-product's cost is contract assembly, not
-            // transfer: splitting the requested window by time makes every
-            // band re-enumerate the whole chain. Split it by `right`
-            // instead — each band assembles half the contracts (calls or
-            // puts) — then spend the remaining lanes on time bands
-            // per half. Bands are emitted all-calls-then-all-puts, each half
-            // in time order, so the ordered merge (which groups by contract
-            // and keeps band order within a contract) restores the exact
-            // single-stream chain order.
-            if splittable_by_right(q) {
-                let time_n = ((end_ms - start_ms + 1) / MIN_SHARD_BAND_MS)
-                    .min(width / 2)
-                    .max(1);
-                let mut bands = time_bands(start_ms, end_ms, time_n, Some("call"));
-                bands.extend(time_bands(start_ms, end_ms, time_n, Some("put")));
-                return Ok(ShardPlan { bands, listing });
-            }
-            // Equal-duration bands, capped so each spans at least
-            // `MIN_SHARD_BAND_MS`; a window too narrow for two such
-            // bands stays on the single stream.
-            let n = ((end_ms - start_ms + 1) / MIN_SHARD_BAND_MS).min(width);
-            if n < 2 {
-                return match listing {
-                    Some(_) => Ok(ShardPlan {
-                        bands: Vec::new(),
-                        listing,
-                    }),
-                    None => Err(ShardDecline::NarrowWindow),
-                };
-            }
-            Ok(ShardPlan {
-                bands: time_bands(start_ms, end_ms, n, None),
-                listing,
-            })
+            Ok(ShardPlan { bands, listing })
         }
         ShardAxis::Date => {
             let start_ord = Ymd::from_yyyymmdd(q.start_date.as_deref().ok_or(window)?)
@@ -1092,9 +987,8 @@ fn plan_query(endpoint: &str, q: &ShardQuery, width: usize) -> Result<ShardPlan,
             let end_ord = Ymd::from_yyyymmdd(q.end_date.as_deref().ok_or(window)?)
                 .map_err(|_| window)?
                 .to_ord();
-            // Same small-pull gate as the time axis, with per-day rows
-            // capped by the query's own intraday window (the regular
-            // session when it carries none).
+            // Small-pull gate, with per-day rows capped by the query's own
+            // intraday window (the regular session when it carries none).
             if !chain_cross_product(q)
                 && let Some(ivl) = q.interval.as_deref().and_then(interval_ms)
             {
@@ -1114,11 +1008,11 @@ fn plan_query(endpoint: &str, q: &ShardQuery, width: usize) -> Result<ShardPlan,
             let days = end_ord - start_ord + 1;
             // A both-rights chain over a short range under-fills the pool
             // with date bands alone (at most one band per day). Split each
-            // right into its own date bands, mirroring the time axis, so
+            // right into its own date bands, mirroring the single day, so
             // calls and puts run as separate contract sets and take the idle
             // lanes. The split keeps `strike = *`, so the identity columns
             // survive and the ordered merge groups per contract exactly as
-            // the time-axis right split does. Only worth it while the range
+            // the single-day right split does. Only worth it while the range
             // is shorter than the pool; at or beyond it, date bands already
             // fill every lane and extra bands would only queue.
             //
@@ -1155,9 +1049,6 @@ fn plan_query(endpoint: &str, q: &ShardQuery, width: usize) -> Result<ShardPlan,
             } else {
                 days.min(width)
             };
-            if n < 2 {
-                return Err(ShardDecline::NarrowWindow);
-            }
             Ok(ShardPlan {
                 bands: date_bands(start_ord, end_ord, n, None),
                 listing: None,
@@ -1185,16 +1076,7 @@ pub(crate) fn band_span(band: &ShardBand) -> tracing::Span {
             band_end = %end_date,
             band_right = ?right,
         ),
-        ShardBand::Time {
-            start_time,
-            end_time,
-            right,
-        } => tracing::debug_span!(
-            "shard_band",
-            band_start = %start_time,
-            band_end = %end_time,
-            band_right = ?right,
-        ),
+        ShardBand::Right { right } => tracing::debug_span!("shard_band", band_right = %right),
         ShardBand::Expiration { expiration, right } => tracing::debug_span!(
             "shard_band",
             band_expiration = %expiration,
@@ -1615,27 +1497,28 @@ struct ChainRun {
 /// # NOTE: output order
 ///
 /// * Concrete (single-contract / stock / index) responses: the server
-///   sends rows ascending by `(date, ms_of_day)` — trading time. Bands
-///   partition exactly that key (date bands partition `date`, time bands
-///   partition `ms_of_day` within one date), so concatenating band
-///   responses in band order IS the single-stream order, byte-exact.
-///   These rows carry no distinguishing contract key — the tick type has
-///   none (`chain_sort_key() == None`), or the injected trio is constant
-///   or seeded — so every band folds to runs of one key, the stable
-///   descriptor sort is an identity, and the gather is that
-///   concatenation.
-/// * Bulk chain responses: the server groups rows per contract — rights
-///   `C` before `P` within a contract, `(date, ms_of_day)` ascending
-///   within each `(contract, right)` — but enumerates the contract
-///   groups in an internal order (observed live on a full SPXW chain:
-///   strikes 4200, 8400, 7590, 7185, ...) that no client-visible key
-///   reproduces, so the exact single-stream row order is not recoverable
-///   from shard responses. The merge instead produces a DETERMINISTIC
-///   canonical order: ascending `(expiration, strike, right)` with
-///   `call < put` ([`ChainKey`]), stability carrying the time axis — for
-///   one contract, rows from band k precede band k+1 (bands ascend in
-///   time) and stay server-ordered within a band, so the within-contract
-///   `(date, ms_of_day)` order is preserved without ever comparing
+///   sends one day after another, each day's rows in the order it
+///   received them (millisecond timestamps can step back in that order,
+///   and a quote carries no sequence number, so that order is not
+///   recoverable from the rows). Bands are whole days in ascending date
+///   order, so concatenating band responses in band order IS the
+///   single-stream order, byte-exact. These rows carry no distinguishing
+///   contract key (the tick type has none, `chain_sort_key() == None`, or
+///   the injected trio is constant or seeded), so every band folds to runs
+///   of one key, the stable descriptor sort is an identity, and the gather
+///   is that concatenation.
+/// * Bulk chain responses: the server groups rows per contract, rights
+///   `C` before `P` within a contract, each `(contract, right)` in its
+///   server order, but enumerates the contract groups in an internal
+///   order (observed live on a full SPXW chain: strikes 4200, 8400, 7590,
+///   7185, ...) that no client-visible key reproduces, so the exact
+///   single-stream row order is not recoverable from shard responses. The
+///   merge instead produces a DETERMINISTIC canonical order: ascending
+///   `(expiration, strike, right)` with `call < put` ([`ChainKey`]), with
+///   stability carrying each contract's server order: one contract's rows
+///   from band k precede band k+1 (bands ascend in date) and stay
+///   server-ordered within a band, and no band splits a contract's day, so
+///   the within-contract order is preserved without ever comparing
 ///   timestamps. The result is row-exact with the single stream
 ///   (live-verified: `Auto` and `Off` both return 1,593,184 rows on a
 ///   full SPXW quote chain) but canonically reordered; `bulk_fetch =
@@ -1941,98 +1824,76 @@ mod tests {
         }
     }
 
-    /// The `right` override a band carries (`None` for a plain time band).
-    fn band_right(b: &ShardBand) -> Option<&str> {
-        match b {
-            ShardBand::Time { right, .. } | ShardBand::Expiration { right, .. } => right.as_deref(),
-            ShardBand::Date { .. } => None,
-        }
-    }
-
     #[test]
-    fn plan_cuts_a_chain_day_into_call_put_time_bands() {
-        // A both-rights chain's cost is contract assembly, so it splits by
-        // `right` first — halving the contracts per band — then spends the
-        // remaining lanes on time bands per half. At width 8 that is
-        // call x 4 time bands followed by put x 4, all-calls-then-all-puts
-        // so the ordered merge restores the single-stream chain order.
-        let plan = plan_query("option_history_quote", &chain_day_query(), 8)
-            .expect("full-day chain must shard");
-        assert_eq!(plan.bands.len(), 8);
-        assert_eq!(
-            plan.bands.iter().map(band_right).collect::<Vec<_>>(),
-            vec![
-                Some("call"),
-                Some("call"),
-                Some("call"),
-                Some("call"),
-                Some("put"),
-                Some("put"),
-                Some("put"),
-                Some("put"),
-            ]
-        );
-        // Each half's four time bands quarter the session, abutting at
-        // +1 ms, first band at the query start and last at its end.
-        for half in [&plan.bands[0..4], &plan.bands[4..8]] {
-            let w: Vec<(i64, i64)> = half.iter().map(band_window_ms).collect();
-            assert_eq!(w[0].0, parse_ms_of_day("09:30:00").unwrap());
-            assert_eq!(w.last().unwrap().1, parse_ms_of_day("16:00:00").unwrap());
-            for pair in w.windows(2) {
-                assert_eq!(pair[1].0, pair[0].1 + 1, "bands abut within a right");
-            }
+    fn a_single_day_never_cuts_its_window() {
+        // Rows arrive in the order the server received them, their
+        // millisecond timestamps can step back in that order, and a quote
+        // carries no sequence number, so a band edge cut by timestamp puts
+        // a row received late ahead of rows received before it. A single
+        // day therefore splits only whole contracts, whatever the pool
+        // width: everything but a chain stays one request, and a chain over
+        // both rights splits into one call band and one put band.
+        let day =
+            |expiration: Option<&str>, strike: Option<&str>, right: Option<&str>| ShardQuery {
+                symbol: Some("SPXW".into()),
+                expiration: expiration.map(Into::into),
+                strike: strike.map(Into::into),
+                right: right.map(Into::into),
+                date: Some("20260710".into()),
+                start_time: Some("09:30:00".into()),
+                end_time: Some("16:00:00".into()),
+                interval: Some("tick".into()),
+                ..ShardQuery::default()
+            };
+        let contract = day(Some("20260717"), Some("6000"), Some("call"));
+        for (endpoint, query, bands) in [
+            ("option_history_quote", contract.clone(), None),
+            // A trade pull carries no interval at all.
+            (
+                "option_history_trade",
+                ShardQuery {
+                    interval: None,
+                    ..contract
+                },
+                None,
+            ),
+            // A concrete strike over both rights is two contracts, never
+            // right-split: a fully concrete request comes back without the
+            // identity columns, so the merged call and put rows could not
+            // be told apart.
+            (
+                "option_history_quote",
+                day(Some("20260717"), Some("6000"), Some("both")),
+                None,
+            ),
+            // A chain already pinned to one right has nothing to split.
+            (
+                "option_history_quote",
+                day(Some("20260717"), Some("*"), Some("call")),
+                None,
+            ),
+            (
+                "stock_history_quote",
+                ShardQuery {
+                    symbol: Some("AAPL".into()),
+                    ..day(None, None, None)
+                },
+                None,
+            ),
+            (
+                "option_history_quote",
+                day(Some("*"), Some("*"), Some("both")),
+                Some(2),
+            ),
+        ] {
+            assert_eq!(
+                plan_query(endpoint, &query, 8)
+                    .ok()
+                    .map(|plan| plan.bands.len()),
+                bands,
+                "{endpoint} {query:?}"
+            );
         }
-        // Those bands are the fallback: the quote chain lists its contracts
-        // and splits by expiration, at one quote a second per contract.
-        let listing = plan
-            .listing
-            .expect("a quote-tick chain lists its contracts");
-        assert!(listing.split_rights);
-        assert_eq!(listing.rows_per_contract, 23_401);
-        // A trade chain is too sparse for that and a tick Greeks chain is
-        // refused over every expiration; both keep the time bands.
-        for endpoint in ["option_history_trade", "option_history_greeks_all"] {
-            let plan = plan_query(endpoint, &chain_day_query(), 8).expect("shards on time");
-            assert_eq!((plan.bands.len(), plan.listing), (8, None), "{endpoint}");
-        }
-    }
-
-    #[test]
-    fn narrow_window_declines_concrete_but_still_splits_a_chain_by_right() {
-        // A concrete contract too narrow for two time bands stays on the
-        // single stream — there is nothing to split.
-        let mut concrete = chain_day_query();
-        concrete.expiration = Some("20260710".into());
-        concrete.strike = Some("6000".into());
-        concrete.right = Some("call".into());
-        concrete.end_time = Some("09:36:00".into());
-        assert_eq!(
-            plan_query("option_history_quote", &concrete, 8),
-            Err(ShardDecline::NarrowWindow)
-        );
-        // A both-rights chain over the same narrow window still has
-        // contracts to divide, so it fans out into one call band and one
-        // put band (no time split fits, so one full-window band each).
-        let mut chain = chain_day_query();
-        chain.end_time = Some("09:36:00".into());
-        let plan = plan_query("option_history_quote", &chain, 8).expect("chain splits by right");
-        assert_eq!(plan.bands.len(), 2);
-        assert_eq!(
-            plan.bands.iter().map(band_right).collect::<Vec<_>>(),
-            vec![Some("call"), Some("put")]
-        );
-    }
-
-    #[test]
-    fn single_right_chain_takes_the_time_split_not_the_right_split() {
-        // A strike wildcard already pinned to calls has nothing to divide
-        // by right, so it falls back to equal time bands carrying no right
-        // override.
-        let mut query = chain_day_query();
-        query.right = Some("call".into());
-        let plan = plan_query("option_history_quote", &query, 8).expect("shards on time");
-        assert_eq!(plan.bands.len(), 8);
-        assert!(plan.bands.iter().all(|b| band_right(b).is_none()));
     }
 
     #[test]
@@ -2060,15 +1921,8 @@ mod tests {
         }
 
         // Bands are applied by reference, exactly as the fan-out does.
-        let call_band = ShardBand::Time {
-            start_time: "09:30:00.000".into(),
-            end_time: "12:44:59.999".into(),
-            right: Some("call".into()),
-        };
-        let plain_band = ShardBand::Time {
-            start_time: "12:45:00.000".into(),
-            end_time: "16:00:00.000".into(),
-            right: None,
+        let call_band = ShardBand::Right {
+            right: "call".into(),
         };
         let date_band = ShardBand::Date {
             start_date: "20260101".into(),
@@ -2076,27 +1930,14 @@ mod tests {
             right: None,
         };
 
-        // A call-carrying time band rewrites right -> "call" AND the window.
+        // A right band rewrites right -> "call".
         let mut q = query();
         let band = &call_band;
         shard_apply_field!(q, band, contract_spec);
-        shard_apply_field!(q, band, start_time);
-        shard_apply_field!(q, band, end_time);
         assert_eq!(
             q.contract_spec.as_ref().unwrap().right.as_deref(),
             Some("call"),
             "call band must rewrite contract_spec.right on the wire"
-        );
-        assert_eq!(q.start_time.as_deref(), Some("09:30:00.000"));
-        assert_eq!(q.end_time.as_deref(), Some("12:44:59.999"));
-
-        // A time band with no right override leaves it as issued.
-        let mut q2 = query();
-        let band = &plain_band;
-        shard_apply_field!(q2, band, contract_spec);
-        assert_eq!(
-            q2.contract_spec.as_ref().unwrap().right.as_deref(),
-            Some("both")
         );
 
         // A date band with no right override leaves contract_spec as issued.
@@ -2109,7 +1950,7 @@ mod tests {
         );
 
         // A right-carrying date band (call/put split of a multi-day both-rights
-        // chain) must rewrite contract_spec.right on the wire, like a time band.
+        // chain) must rewrite contract_spec.right on the wire, like a right band.
         let put_date_band = ShardBand::Date {
             start_date: "20260101".into(),
             end_date: "20260131".into(),
@@ -2124,8 +1965,7 @@ mod tests {
             "a right-carrying date band must rewrite contract_spec.right on the wire"
         );
 
-        // An expiration band rewrites the expiration and right, and leaves
-        // the window as issued.
+        // An expiration band rewrites the expiration and right.
         let expiration_band = ShardBand::Expiration {
             expiration: "20260724".into(),
             right: Some("call".into()),
@@ -2133,13 +1973,9 @@ mod tests {
         let mut q5 = query();
         let band = &expiration_band;
         shard_apply_field!(q5, band, contract_spec);
-        shard_apply_field!(q5, band, start_time);
-        shard_apply_field!(q5, band, end_time);
         let spec = q5.contract_spec.as_ref().unwrap();
         assert_eq!(spec.expiration, "20260724");
         assert_eq!(spec.right.as_deref(), Some("call"));
-        assert_eq!(q5.start_time.as_deref(), Some("09:30:00.000"));
-        assert_eq!(q5.end_time.as_deref(), Some("16:00:00.000"));
     }
 
     #[test]
@@ -2250,33 +2086,17 @@ mod tests {
     }
 
     #[test]
-    fn bounded_interval_declines_the_time_axis_for_every_shape() {
-        // Interval bars accumulate from the request's window start
-        // (cumulative vwap, last-tick carry), so a mid-window band seam
-        // changes bar VALUES even when the row count matches. No
-        // bounded-interval single-day pull may cut its window — concrete
-        // or chain alike.
-        let mut concrete = chain_day_query();
-        concrete.expiration = Some("20260710".into());
-        concrete.strike = Some("6000".into());
-        concrete.right = Some("call".into());
-        concrete.interval = Some("1s".into());
-        assert_eq!(
-            plan_query("option_history_quote", &concrete, 8),
-            Err(ShardDecline::IntervalBars)
-        );
-        // The same contract at tick interval carries no bars and shards.
-        concrete.interval = Some("tick".into());
-        assert!(plan_query("option_history_quote", &concrete, 8).is_ok());
-        // A both-rights chain at a bounded interval never cuts its window:
-        // every expiration lists first and splits per expiration and right,
-        // with one band per right over the whole window as the fallback.
-        let mut chain = chain_day_query();
-        chain.interval = Some("1s".into());
-        let whole_window = |right: &str| ShardBand::Time {
-            start_time: "09:30:00.000".into(),
-            end_time: "16:00:00.000".into(),
-            right: Some(right.into()),
+    fn a_single_day_chain_splits_by_right_or_expiration() {
+        // Ticks and bars take the same plan: one band per right over the
+        // whole window, and for a chain over every expiration that the
+        // server serves whole, a listing step that splits it by expiration
+        // with the right bands as the fallback.
+        let rights = || {
+            ["call", "put"]
+                .map(|right| ShardBand::Right {
+                    right: right.into(),
+                })
+                .to_vec()
         };
         let listing = |split_rights| ChainListing {
             symbol: "SPXW".into(),
@@ -2286,44 +2106,57 @@ mod tests {
             split_rights,
             rows_per_contract: 23_401,
         };
-        assert_eq!(
-            plan_query("option_history_quote", &chain, 8),
-            Ok(ShardPlan {
-                bands: vec![whole_window("call"), whole_window("put")],
-                listing: Some(listing(true)),
-            })
-        );
+        for interval in ["tick", "1s"] {
+            let mut chain = chain_day_query();
+            chain.interval = Some(interval.into());
+            // A quote chain lists its contracts, sized at one row a second
+            // per contract at either interval.
+            assert_eq!(
+                plan_query("option_history_quote", &chain, 8),
+                Ok(ShardPlan {
+                    bands: rights(),
+                    listing: Some(listing(true)),
+                }),
+                "{interval}"
+            );
+            // A trade chain is too sparse to list, and the server refuses an
+            // every-expiration Greeks chain below a minute.
+            for endpoint in ["option_history_trade", "option_history_greeks_all"] {
+                assert_eq!(
+                    plan_query(endpoint, &chain, 8),
+                    Ok(ShardPlan {
+                        bands: rights(),
+                        listing: None,
+                    }),
+                    "{endpoint} {interval}"
+                );
+            }
+            // One expiration has nothing to list.
+            chain.expiration = Some("20260710".into());
+            assert_eq!(
+                plan_query("option_history_quote", &chain, 8),
+                Ok(ShardPlan {
+                    bands: rights(),
+                    listing: None,
+                }),
+                "{interval}"
+            );
+        }
         // The server refuses an every-expiration OHLC chain, so it never
         // lists.
+        let mut chain = chain_day_query();
+        chain.interval = Some("1s".into());
         assert_eq!(
             plan_query("option_history_ohlc", &chain, 8),
             Ok(ShardPlan {
-                bands: vec![whole_window("call"), whole_window("put")],
-                listing: None,
-            })
-        );
-        // One expiration has nothing to list.
-        let mut one_expiration = chain.clone();
-        one_expiration.expiration = Some("20260710".into());
-        assert_eq!(
-            plan_query("option_history_quote", &one_expiration, 8),
-            Ok(ShardPlan {
-                bands: vec![whole_window("call"), whole_window("put")],
-                listing: None,
-            })
-        );
-        // The server refuses an every-expiration Greeks chain below a
-        // minute, so a one-second Greeks chain never lists either.
-        assert_eq!(
-            plan_query("option_history_greeks_all", &chain, 8),
-            Ok(ShardPlan {
-                bands: vec![whole_window("call"), whole_window("put")],
+                bands: rights(),
                 listing: None,
             })
         );
         // The `out_of_the_money` volatility method reads the other side, so
-        // each expiration keeps both rights and the fallback is one stream.
-        let mut otm = chain.clone();
+        // each expiration keeps both rights and the fallback is one stream;
+        // over one expiration nothing is left to split.
+        let mut otm = chain;
         otm.interval = Some("1m".into());
         otm.implied_vol_method = Some("out_of_the_money".into());
         assert_eq!(
@@ -2337,53 +2170,11 @@ mod tests {
                 }),
             })
         );
-        one_expiration.implied_vol_method = Some("out_of_the_money".into());
+        otm.expiration = Some("20260710".into());
         assert_eq!(
-            plan_query(
-                "option_history_binomial_greeks_first_order",
-                &one_expiration,
-                8
-            ),
-            Err(ShardDecline::IntervalBars)
+            plan_query("option_history_binomial_greeks_first_order", &otm, 8),
+            Err(ShardDecline::NoContractSplit)
         );
-        // An unrecognized interval spelling errs toward bars: it may well
-        // be a bar interval to the server, so the window stays whole.
-        concrete.interval = Some("weird".into());
-        assert_eq!(
-            plan_query("option_history_quote", &concrete, 8),
-            Err(ShardDecline::IntervalBars)
-        );
-        // The tick chain keeps the headline call/put fan-out.
-        chain.interval = Some("tick".into());
-        assert!(plan_query("option_history_quote", &chain, 8).is_ok());
-    }
-
-    #[test]
-    fn concrete_contract_tick_shards_eight_ways_the_uncatchable_residual() {
-        // One concrete contract, full session, trade-anchored (no `interval`
-        // field, so `interval_ms` never bounds a grid): 8 equal time bands
-        // regardless of how many rows the contract actually traded. Correct
-        // for a liquid contract — the same shape on a dense NBBO returns
-        // hundreds of thousands of rows and wins — and the irreducible
-        // over-shard for an illiquid one that traded a handful of times. The
-        // realized count is absent from the request shape, so nothing short
-        // of the removed sizing probe separates them. Pinned so a future gate
-        // change cannot quietly decline the liquid winner while chasing the
-        // illiquid loser.
-        let concrete = ShardQuery {
-            symbol: Some("SPXW".into()),
-            expiration: Some("20260717".into()),
-            strike: Some("6000".into()),
-            right: Some("call".into()),
-            date: Some("20260717".into()),
-            start_time: Some("09:30:00".into()),
-            end_time: Some("16:00:00".into()),
-            interval: None,
-            ..ShardQuery::default()
-        };
-        let plan = plan_query("option_history_trade", &concrete, 8)
-            .expect("concrete-contract tick pull shards on the time axis");
-        assert_eq!(plan.bands.len(), 8);
     }
 
     #[test]
@@ -2467,8 +2258,7 @@ mod tests {
 
     #[test]
     fn date_axis_bounded_interval_gates_small_grids() {
-        // Date-axis twin of the time-axis grid gate: a stock query at a
-        // bounded bar interval over a multi-day range is capped at one
+        // A stock query at a bounded bar interval over a multi-day range is capped at one
         // row per grid slot per day (the regular session when the query
         // carries no window), so a provably-small pull declines.
         let mut query = ShardQuery {
@@ -2563,29 +2353,29 @@ mod tests {
     }
 
     #[test]
-    fn single_day_with_window_selects_time_axis() {
+    fn single_day_with_window_selects_contract_axis() {
         let mut query = q();
         query.date = Some("20260710".into());
         query.start_time = Some("09:30:00".into());
         query.end_time = Some("16:00:00".into());
-        assert_eq!(select_axis(&query), Some(ShardAxis::Time));
+        assert_eq!(select_axis(&query), Some(ShardAxis::Contract));
     }
 
     #[test]
-    fn degenerate_one_day_range_selects_time_axis() {
+    fn degenerate_one_day_range_selects_contract_axis() {
         let mut query = q();
         query.start_date = Some("20260710".into());
         query.end_date = Some("20260710".into());
         query.start_time = Some("09:30:00".into());
         query.end_time = Some("16:00:00".into());
-        assert_eq!(select_axis(&query), Some(ShardAxis::Time));
+        assert_eq!(select_axis(&query), Some(ShardAxis::Contract));
     }
 
     #[test]
     fn single_day_chain_without_window_is_not_sharded() {
         // A single-day option query with no intraday window has no usable
-        // cut axis (dates cannot split one day, and no time window exists
-        // to band), so it stays on the single stream.
+        // cut axis (dates cannot split one day, and the contract split sizes
+        // itself from the window), so it stays on the single stream.
         let mut query = q();
         query.date = Some("20260710".into());
         query.expiration = Some("20260710".into());
@@ -2612,69 +2402,6 @@ mod tests {
     }
 
     // ── band construction ──
-
-    /// Parsed inclusive `[start_ms, end_ms]` window of a time band.
-    fn band_window_ms(b: &ShardBand) -> (i64, i64) {
-        match b {
-            ShardBand::Time {
-                start_time,
-                end_time,
-                ..
-            } => (
-                parse_ms_of_day(start_time).unwrap(),
-                parse_ms_of_day(end_time).unwrap(),
-            ),
-            other => panic!("expected time bands, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn time_bands_partition_the_window_exactly() {
-        let start = parse_ms_of_day("09:30:00").unwrap();
-        let end = parse_ms_of_day("16:00:00").unwrap();
-        let bands = time_bands(start, end, 4, None);
-        assert_eq!(bands.len(), 4);
-        // First band starts at the query start, last ends at the query
-        // end, and adjacent inclusive bands abut at exactly +1 ms so every
-        // tick lands in one band.
-        assert_eq!(band_window_ms(&bands[0]).0, start);
-        assert_eq!(band_window_ms(bands.last().unwrap()).1, end);
-        for w in bands.windows(2) {
-            assert_eq!(band_window_ms(&w[1]).0, band_window_ms(&w[0]).1 + 1);
-        }
-        // Equal wall-clock spans, within the 1 ms division remainder.
-        let spans: Vec<i64> = bands
-            .iter()
-            .map(|b| {
-                let (s, e) = band_window_ms(b);
-                e - s + 1
-            })
-            .collect();
-        let (min, max) = (spans.iter().min().unwrap(), spans.iter().max().unwrap());
-        assert!(max - min <= 1, "unequal band spans: {spans:?}");
-    }
-
-    #[test]
-    fn time_bands_format_wire_canonical_times() {
-        let start = parse_ms_of_day("09:30:00").unwrap();
-        let end = parse_ms_of_day("16:00:00").unwrap();
-        let bands = time_bands(start, end, 2, None);
-        assert_eq!(
-            bands,
-            vec![
-                ShardBand::Time {
-                    start_time: "09:30:00.000".into(),
-                    end_time: "12:44:59.999".into(),
-                    right: None,
-                },
-                ShardBand::Time {
-                    start_time: "12:45:00.000".into(),
-                    end_time: "16:00:00.000".into(),
-                    right: None,
-                },
-            ]
-        );
-    }
 
     #[test]
     fn date_bands_partition_the_range_exactly() {
@@ -2929,38 +2656,6 @@ mod tests {
     }
 
     #[test]
-    fn concrete_strike_both_rights_keeps_its_right_on_every_band() {
-        // Sharded output must equal unsharded output. A concrete
-        // expiration + strike with `right = "both"` returns rows whose
-        // identity column distinguishes the call from the put; a
-        // right-split would issue two fully concrete child requests
-        // whose responses omit that column (the parser seeds
-        // `right = '\0'`), making the merged rows indistinguishable. The
-        // plan must therefore cut TIME bands that all leave the query's
-        // own `both` on the wire, never call / put bands.
-        let mut query = chain_day_query();
-        query.expiration = Some("20260710".into());
-        query.strike = Some("6000".into());
-        for right in [Some("both".to_string()), None] {
-            query.right = right;
-            let plan = plan_query("option_history_quote", &query, 8)
-                .expect("concrete-strike both-rights tick pull shards on the time axis");
-            assert_eq!(plan.bands.len(), 8);
-            assert!(
-                plan.bands.iter().all(|b| band_right(b).is_none()),
-                "no band may pin a right — the query's own `both` must reach the wire"
-            );
-        }
-        // At a bounded bar interval the same shape declines the time
-        // axis outright — interval bars anchor to the window start.
-        query.interval = Some("1s".into());
-        assert_eq!(
-            plan_query("option_history_quote", &query, 8),
-            Err(ShardDecline::IntervalBars)
-        );
-    }
-
-    #[test]
     fn shard_width_clamps_into_pool() {
         assert_eq!(shard_width(None, 8), 8);
         assert_eq!(shard_width(Some(4), 8), 4);
@@ -3120,12 +2815,11 @@ mod tests {
     }
 
     #[test]
-    fn merge_restores_contract_grouped_order_from_time_bands() {
-        // Single-stream canonical order for two contracts A(=strike 100)
-        // and B(=strike 200): all of A time-ascending, then all of B.
-        // Time bands slice ACROSS contracts; each band arrives
-        // contract-grouped within itself. The merge must reassemble the
-        // canonical whole.
+    fn merge_restores_contract_grouped_order_across_date_bands() {
+        // Canonical order for two contracts A(=strike 100) and B(=strike
+        // 200): all of A in band order, then all of B. Date bands slice
+        // ACROSS contracts; each band arrives contract-grouped within
+        // itself. The merge must reassemble the canonical whole.
         let band1 = chain_band(vec![
             tick(20260710, 100.0, 'C', 1000),
             tick(20260710, 100.0, 'C', 2000),
@@ -3171,13 +2865,12 @@ mod tests {
     }
 
     #[test]
-    fn merge_restores_canonical_order_from_call_put_time_bands() {
-        // The chain fan-out emits all-calls-then-all-puts, each right
-        // sliced into time bands. With two strikes and two time bands per
-        // right, the merge must interleave C before P within each strike
-        // and keep time order within each contract — the exact
-        // single-stream canonical order, independent of the right x time
-        // band split.
+    fn merge_restores_canonical_order_from_call_put_date_bands() {
+        // A short-range chain fan-out emits all-calls-then-all-puts, each
+        // right sliced into date bands. With two strikes and two date bands
+        // per right, the merge must interleave C before P within each
+        // strike and keep band order within each contract: the canonical
+        // order, independent of the right x date band split.
         let call_t1 = chain_band(vec![
             tick(20260710, 100.0, 'C', 1000),
             tick(20260710, 200.0, 'C', 1200),
@@ -3229,8 +2922,8 @@ mod tests {
     #[test]
     fn merge_is_stable_within_a_contract() {
         // Equal keys must keep band order (band k precedes band k+1), and
-        // server order within a band — this is what carries time order
-        // without comparing timestamps.
+        // server order within a band: this is what carries each contract's
+        // server order without comparing timestamps.
         let band1 = chain_band(vec![
             tick(20260710, 100.0, 'C', 1),
             tick(20260710, 100.0, 'C', 2),

@@ -377,9 +377,9 @@ pub mod streaming {
 /// `thetadatadx::market_data::MarketDataClient` resolve.
 pub use mdds::{MarketDataClient, SubscriptionTier};
 
-/// A [`ShardBand`] names the date or time window (and, for a chain, the
-/// `right`) of one shard, surfaced in [`Error::PartialShardFetch`] so a
-/// partially-failed streaming pull can be re-fetched window by window.
+/// A [`ShardBand`] names the dates, the expiration or the `right` of one
+/// shard, surfaced in [`Error::PartialShardFetch`] so a partially-failed
+/// streaming pull can be re-fetched band by band.
 pub use mdds::shard::ShardBand;
 
 /// Date-range split math for history requests beyond the server's 365-day

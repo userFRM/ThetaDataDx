@@ -40,9 +40,12 @@ from thetadatadx import AsyncClient
 client = AsyncClient.from_file("creds.txt")
 
 async def pull(day):
-    return await client.stock_history_trade_async("AAPL", day)
+    return await client.stock_history_trade_async("AAPL", date=day)
 
-results = asyncio.run(asyncio.gather(*(pull(d) for d in days)))
+async def main():
+    return await asyncio.gather(*(pull(d) for d in days))
+
+results = asyncio.run(main())
 ```
 
 With a pool of eight, eight of those requests run concurrently and the rest wait their turn. With a pool of one, they run one at a time. Same code either way.
@@ -66,7 +69,7 @@ Pick the client by what else you need (streaming, sync calls, a smaller surface)
 
 ## One giant request, split for you
 
-The pattern above parallelizes work you have already split into many requests. The SDK also does the reverse for you: a **single** large history request has its time or date range split into equal pieces, run in parallel across the request pool, and reassembled into exactly the rows one request would have returned. You write one ordinary query and it runs at your configured concurrency. Turn it on with `bulk_fetch = "auto"`.
+The pattern above parallelizes work you have already split into many requests. The SDK also does the reverse for you: a **single** large history request is split into pieces of whole days, or within one day into whole contracts of an option chain, run in parallel across the request pool, and reassembled into exactly the rows one request would have returned. You write one ordinary query and it runs at your configured concurrency. Turn it on with `bulk_fetch = "auto"`.
 
 See [Bulk Downloads](/articles/bulk-downloads) for the full picture: how the split works, buffered versus streaming delivery, the `bulk_fetch` and `shard_concurrency` knobs, API examples, and measured performance.
 

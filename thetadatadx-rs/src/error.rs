@@ -496,11 +496,11 @@ pub enum Error {
     /// the failed band already handed over; rows carry their timestamps
     /// and the window is named exactly, so the caller can drop what it
     /// already holds for that window before (or while) re-pulling.
-    /// A band of a right-split chain fan-out shares its time window
-    /// with its call/put sibling, so the recovery key is the window
-    /// AND the band's `right` (both are carried in the listed
-    /// [`crate::ShardBand`] and the rendered message) — dropping rows
-    /// by window alone would discard the healthy sibling's rows too.
+    /// A band of a right-split chain fan-out covers the same days as
+    /// its call/put sibling, so the recovery key is the band's days
+    /// AND its `right` (both are carried in the listed
+    /// [`crate::ShardBand`] and the rendered message): dropping rows
+    /// by day alone would discard the healthy sibling's rows too.
     /// Each band's underlying error is logged at `warn` with the band
     /// window before this error is returned.
     ///
@@ -546,9 +546,9 @@ pub enum Error {
 
 /// Render the failed band windows for the [`Error::PartialShardFetch`]
 /// `Display`: `20240102..20240105` for a date band (with a trailing
-/// ` (call)` / ` (put)` when a chain is split by right),
-/// `09:30:00.000..12:44:59.999 (call)` for a time band with a right
-/// override. The bindings surface this error as its string alone, so
+/// ` (call)` / ` (put)` when a chain is split by right), `right call`
+/// for one side of a one-day chain, `expiration 20240719 (call)` for an
+/// expiration band. The bindings surface this error as its string alone, so
 /// the windows must ride in the text for the documented targeted
 /// re-pull to be possible there. Bounded at [`MAX_LISTED_WINDOWS`]
 /// windows; the remainder folds to a count so a wide fan-out cannot
@@ -573,19 +573,15 @@ fn format_shard_windows(bands: &[crate::ShardBand]) -> String {
                 right,
             } => {
                 let _ = write!(out, "{start_date}..{end_date}");
-                right
+                right.as_deref()
             }
-            crate::ShardBand::Time {
-                start_time,
-                end_time,
-                right,
-            } => {
-                let _ = write!(out, "{start_time}..{end_time}");
-                right
+            crate::ShardBand::Right { right } => {
+                let _ = write!(out, "right {right}");
+                None
             }
             crate::ShardBand::Expiration { expiration, right } => {
                 let _ = write!(out, "expiration {expiration}");
-                right
+                right.as_deref()
             }
         };
         if let Some(right) = right {
@@ -835,9 +831,9 @@ mod tests {
     #[test]
     fn partial_shard_fetch_display_names_the_failed_windows() {
         // The message instructs the caller to re-pull the listed
-        // windows, and the non-Rust bindings only ever see this string —
-        // so the windows themselves must be in it: the date span of a
-        // date band, the time span (and right override) of a time band.
+        // windows, and the non-Rust bindings only ever see this string,
+        // so the windows themselves must be in it: the date span (and
+        // right override) of a date band, the side of a right band.
         let err = Error::PartialShardFetch {
             failed: vec![
                 crate::ShardBand::Date {
@@ -845,23 +841,20 @@ mod tests {
                     end_date: "20240103".into(),
                     right: None,
                 },
-                crate::ShardBand::Time {
-                    start_time: "09:30:00.000".into(),
-                    end_time: "12:44:59.999".into(),
+                crate::ShardBand::Date {
+                    start_date: "20240104".into(),
+                    end_date: "20240105".into(),
                     right: Some("call".into()),
                 },
-                crate::ShardBand::Time {
-                    start_time: "12:45:00.000".into(),
-                    end_time: "16:00:00.000".into(),
-                    right: None,
+                crate::ShardBand::Right {
+                    right: "put".into(),
                 },
             ],
         };
         assert_eq!(
             err.to_string(),
             "partial shard fetch: 3 band window(s) failed; re-pull: \
-             20240102..20240103, 09:30:00.000..12:44:59.999 (call), \
-             12:45:00.000..16:00:00.000"
+             20240102..20240103, 20240104..20240105 (call), right put"
         );
     }
 
