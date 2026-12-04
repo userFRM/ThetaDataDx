@@ -18,7 +18,7 @@
 //! carries no sequence number, so a seam cut by timestamp alone would put
 //! a row received late ahead of rows received before it, and nothing in
 //! the rows could put it back. Each band therefore runs
-//! [`SEAM_OVERLAP_MS`] past the next band's start, and the rows both
+//! `SEAM_OVERLAP_MS` past the next band's start, and the rows both
 //! bands return anchor the seam (see `stitch_seam`).
 //!
 //! The buffered `.await` path merges the shard responses back into
