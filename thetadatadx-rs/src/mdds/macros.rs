@@ -557,7 +557,7 @@ pub(crate) fn warn_buffered_response_size(
             row_count,
             bytes_est,
             threshold_bytes,
-            "buffered .await returned a large response; stream it with .stream(handler) instead (https://userfrm.github.io/ThetaDataDx/articles/request-sizing)"
+            "buffered call returned a large response, held whole in memory; stream it chunk by chunk instead: .stream(handler) on the endpoint's builder in Rust, <endpoint>_builder(...).stream(handler) in Python, the camelCase <endpoint>Stream method in TypeScript, <endpoint>_stream in C++ (https://userfrm.github.io/ThetaDataDx/articles/request-sizing)"
         );
     }
 }
