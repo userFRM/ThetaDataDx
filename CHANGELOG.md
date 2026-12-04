@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **With bulk fetch on, a single day is no longer split by time.** A one-day tick pull, such as one contract's quotes or a stock's trades, was cut into time windows that ran as separate requests, with each window's edges set by timestamp. Rows arrive in the order ThetaData received them, their millisecond timestamps can occasionally step back a few milliseconds in that order, and quotes carry no sequence number, so a row that arrived late with an earlier timestamp landed in the earlier window and came back ahead of rows that arrived before it: the result no longer matched what one request returns, and nothing in the rows could restore the order. On the streaming path, chunks from different windows of the same contract also interleaved. A single day now splits only an option chain, by whole contracts: a chain over both rights into its calls and its puts, and a chain over every expiration into one request per expiration as before. Any other one-day pull, such as one contract or one stock, runs as a single request, so it no longer speeds up with bulk fetch on. Multi-day pulls still split into whole days. In Rust, `ShardBand::Time` is gone, and a failed call or put band of a one-day chain is reported as `ShardBand::Right`.
+
 ## [0.11.0] - 2026-12-01
 
 ### Fixed

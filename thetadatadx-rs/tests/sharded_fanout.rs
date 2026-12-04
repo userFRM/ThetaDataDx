@@ -54,10 +54,6 @@ struct BandRequestProbe {
 /// Field tags from `StockHistoryTradeRequestQuery`.
 #[derive(Clone, PartialEq, prost::Message)]
 struct BandParamsProbe {
-    #[prost(string, optional, tag = "3")]
-    start_time: Option<String>,
-    #[prost(string, optional, tag = "4")]
-    end_time: Option<String>,
     #[prost(string, optional, tag = "6")]
     start_date: Option<String>,
     #[prost(string, optional, tag = "7")]
@@ -160,7 +156,7 @@ impl MockScript {
     /// assert the exact windows the shard overrides put on the wire.
     fn seen_requests(&self) -> Vec<BandParamsProbe> {
         let mut seen = self.requests.lock().unwrap().clone();
-        seen.sort_by_key(|p| (p.start_date.clone(), p.start_time.clone()));
+        seen.sort_by_key(|p| p.start_date.clone());
         seen
     }
 }
@@ -663,50 +659,6 @@ async fn streaming_sharded_pull_retries_a_band_that_fails_before_delivery() {
     let mut rows = std::mem::take(&mut *sink.lock().unwrap());
     rows.sort_unstable();
     assert_eq!(rows, vec![101, 102, 201, 202]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn time_banded_pull_applies_each_bands_window_on_the_wire() {
-    // A single-day tick pull with an intraday window at pool width 2
-    // cuts two time bands. Each band request must carry its own
-    // inclusive window on the wire — abutting at +1 ms, tiling the
-    // query window — with the query's date range forwarded verbatim.
-    // Pins the band time overrides end to end: were they silently not
-    // applied, both requests would carry the full window and every row
-    // would arrive twice. (The mock answers both bands from the DAY1
-    // script regardless of window, so only the recorded wire shape is
-    // asserted here.)
-    let script = MockScript::new(vec![(DAY1, vec![BandResponse::ok(vec![day1_rows()])])]);
-    let mock = spawn_band_mock(Arc::clone(&script)).await;
-    let client = client_for_mock(&mock, 2).await;
-
-    client
-        .stock_history_trade("AAPL")
-        .start_date(DAY1)
-        .end_date(DAY1)
-        .start_time("09:30:00")
-        .end_time("16:00:00")
-        .stream(|_ticks| {})
-        .await
-        .expect("time-banded pull");
-
-    assert_eq!(
-        script.seen_requests(),
-        vec![
-            BandParamsProbe {
-                start_time: Some("09:30:00.000".into()),
-                end_time: Some("12:44:59.999".into()),
-                start_date: Some(DAY1.into()),
-                end_date: Some(DAY1.into()),
-            },
-            BandParamsProbe {
-                start_time: Some("12:45:00.000".into()),
-                end_time: Some("16:00:00.000".into()),
-                start_date: Some(DAY1.into()),
-                end_date: Some(DAY1.into()),
-            },
-        ]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -30,27 +30,31 @@ pub(crate) const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 2700;
 /// server change can break a split before this SDK can follow it.
 ///
 /// Under `Auto` the SDK splits a large history pull into disjoint
-/// sub-requests and runs them across the channel pool: equal date or
-/// time bands cut from the request's own shape, or, for a one-day bar or
-/// quote-tick chain over every expiration, one request per expiration
-/// after a list of the day's contracts.
+/// sub-requests and runs them across the channel pool, each holding whole
+/// days of whole contracts: a multi-day range into equal date bands cut
+/// from the request's own shape. A single day is never cut by time, since
+/// rows arrive in the order the server received them and a quote carries
+/// no sequence number to restore that order. A one-day option chain
+/// over both rights splits instead into its calls and its puts, and a
+/// bar or quote-tick chain over every expiration into one request per
+/// expiration after a list of the day's contracts.
 ///
 /// The buffered path merges the results into exactly the rows the
 /// single stream would have returned. Row order: single-contract,
 /// stock, and index pulls keep the exact single-stream order;
 /// option-chain pulls come back grouped by
-/// `(expiration, strike, right)` ascending — calls before puts,
-/// time-ascending within each contract — a deterministic canonical
+/// `(expiration, strike, right)` ascending, calls before puts, each
+/// contract's rows in the server's order: a deterministic canonical
 /// order, because the server enumerates chain contracts in an internal
 /// order no client can reproduce.
 ///
 /// The streaming path forwards each band's chunks to the handler as
-/// they arrive — no merge, no materialize, so it reaches the full
+/// they arrive, with no merge and no materialize, so it reaches the full
 /// fan-out throughput. Every chunk is delivered exactly once, but
 /// chunks from different bands interleave in arrival order rather
-/// than the single stream's order; each band of a single-contract /
-/// stock / index pull is internally time-ascending. Use the buffered
-/// path (which merges) or `Off` when a single-stream order matters.
+/// than the single stream's order; each band's own chunks stay in the
+/// server's order. Use the buffered path (which merges) or `Off` when a
+/// single-stream order matters.
 ///
 /// Small pulls and non-history endpoints are never sharded, so `Auto`
 /// leaves them byte-identical to `Off`.
@@ -217,8 +221,8 @@ pub struct MarketDataConfig {
     /// single-stream response — single-contract, stock, and index pulls
     /// in the exact single-stream order, option-chain pulls in a
     /// deterministic canonical order (`(expiration, strike, right)`
-    /// ascending, calls before puts, time-ascending within each
-    /// contract). Streaming pulls forward each band's chunks to the
+    /// ascending, calls before puts, each contract's rows in the server's
+    /// order). Streaming pulls forward each band's chunks to the
     /// handler as they arrive: exactly-once delivery, but chunks from
     /// different bands interleave in arrival order rather than the
     /// single stream's order. [`BulkFetchPolicy::Off`] keeps every query

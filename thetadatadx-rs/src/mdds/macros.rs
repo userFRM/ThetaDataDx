@@ -827,16 +827,6 @@ macro_rules! shard_read_field {
 /// own axis fields are touched; every other parameter is forwarded
 /// verbatim, so each shard is a normal terminal-parity query.
 macro_rules! shard_apply_field {
-    ($params:ident, $band:ident, start_time) => {
-        if let $crate::mdds::shard::ShardBand::Time { start_time, .. } = $band {
-            $crate::mdds::shard::set_wire_str(&mut $params.start_time, start_time);
-        }
-    };
-    ($params:ident, $band:ident, end_time) => {
-        if let $crate::mdds::shard::ShardBand::Time { end_time, .. } = $band {
-            $crate::mdds::shard::set_wire_str(&mut $params.end_time, end_time);
-        }
-    };
     ($params:ident, $band:ident, start_date) => {
         if let $crate::mdds::shard::ShardBand::Date { start_date, .. } = $band {
             $crate::mdds::shard::set_wire_str(&mut $params.start_date, start_date);
@@ -850,18 +840,18 @@ macro_rules! shard_apply_field {
     // The option `right` lives inside `contract_spec` (the top-level
     // `right` slot is the always-empty legacy field), so a chain band's
     // call/put override rewrites `contract_spec.right`, mirroring how
-    // `shard_read_field!` reads it. Both Time and Date bands can carry the
-    // override (the date axis right-splits short-range chains too). Endpoints
-    // without a `contract_spec` never emit this arm; a band carrying no
-    // `right` leaves it as issued.
+    // `shard_read_field!` reads it. Every band kind can carry the override
+    // (the date axis right-splits short-range chains too). Endpoints without
+    // a `contract_spec` never emit this arm; a band carrying no `right`
+    // leaves it as issued.
     ($params:ident, $band:ident, contract_spec) => {
         if let Some(cs) = $params.contract_spec.as_mut() {
             let right = match $band {
-                $crate::mdds::shard::ShardBand::Time { right, .. }
-                | $crate::mdds::shard::ShardBand::Date { right, .. } => right,
+                $crate::mdds::shard::ShardBand::Date { right, .. } => right.as_deref(),
+                $crate::mdds::shard::ShardBand::Right { right } => Some(right.as_str()),
                 $crate::mdds::shard::ShardBand::Expiration { expiration, right } => {
                     $crate::mdds::shard::set_wire_str(&mut cs.expiration, expiration);
-                    right
+                    right.as_deref()
                 }
             };
             if let Some(right) = right {
@@ -1002,7 +992,7 @@ macro_rules! parsed_endpoint {
             ///
             /// Under [`crate::config::BulkFetchPolicy::Auto`] (the
             /// default), a history pull large enough to clear the
-            /// fan-out break-even is split into equal disjoint
+            /// fan-out break-even is split into disjoint
             /// bands (the same plan the buffered `.await` path uses,
             /// see `mdds/shard.rs`), and every band streams
             /// concurrently as its own top-level request, forwarding
@@ -1010,10 +1000,10 @@ macro_rules! parsed_endpoint {
             /// still delivered exactly once and chunks stay intact;
             /// only ORDER changes: chunks from different bands
             /// interleave in arrival order rather than the single
-            /// stream's order. Each band of a single-contract / stock
-            /// / index pull is internally time-ascending; bands of an
-            /// option-chain pull each carry the server's own per-band
-            /// enumeration. The retry / no-replay guard above applies
+            /// stream's order. Each band holds whole days of whole
+            /// contracts and delivers its own chunks in the server's
+            /// order, so the rows of one contract on one day keep that
+            /// order. The retry / no-replay guard above applies
             /// per band. A band that fails terminally does NOT cancel
             /// its siblings: they drain to completion, and the call
             /// then returns
@@ -1272,16 +1262,16 @@ macro_rules! stream_endpoint {
             ///
             /// Under [`crate::config::BulkFetchPolicy::Auto`] (the default), a
             /// history pull large enough to clear the fan-out break-even is
-            /// split into equal disjoint bands (the same plan the buffered
+            /// split into disjoint bands (the same plan the buffered
             /// sibling builder uses, see `mdds/shard.rs`), and every band
             /// streams concurrently as its own top-level request, forwarding
             /// each chunk to `handler` as it arrives. Every chunk is still
             /// delivered exactly once and chunks stay intact; only ORDER
             /// changes: chunks from different bands interleave in arrival
-            /// order rather than the single stream's order. Each band of a
-            /// single-contract / stock pull is internally time-ascending;
-            /// bands of an option-chain pull each carry the server's own
-            /// per-band enumeration. The retry / no-replay guard above applies
+            /// order rather than the single stream's order. Each band holds
+            /// whole days of whole contracts and delivers its own chunks in
+            /// the server's order, so the rows of one contract on one day
+            /// keep that order. The retry / no-replay guard above applies
             /// per band. A band that fails terminally does NOT cancel its
             /// siblings: they drain to completion, and the call then returns
             /// [`Error::PartialShardFetch`](crate::Error::PartialShardFetch)

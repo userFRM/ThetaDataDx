@@ -21,8 +21,9 @@ max_message_size = 4194304
 # Bulk-fetch sharding policy for large history pulls. "off" (default) runs
 # every query as a single stream in the server's own row and chunk order;
 # "auto" splits a big pull into concurrent requests across the
-# concurrent-request pool: equal time or date bands, or one request per
-# expiration for a one-day bar chain. Case-insensitive.
+# concurrent-request pool: equal date bands of whole days, or, within one
+# day, a chain's calls and puts or one request per expiration. A single
+# day is never cut by time. Case-insensitive.
 # bulk_fetch = "off"
 
 # Fan-out cap for bulk_fetch = "auto". Absent (default) uses the full
