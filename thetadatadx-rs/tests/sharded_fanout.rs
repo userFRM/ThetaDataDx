@@ -11,8 +11,9 @@
 //! The mock accepts any number of connections and streams. Each stream
 //! decodes the inbound `StockHistoryTradeRequest`, keys the band by its
 //! `start_date` override, and answers from a per-band script (rows, a
-//! pre-stream `NotFound`, or rows-then-transient-error), recording every
-//! request so the tests can assert the fan-out shape itself.
+//! pre-stream `NotFound`, or rows-then-transient-error), keeping only the
+//! rows inside the request's time window as the server does, and records
+//! every request so the tests can assert the fan-out shape itself.
 
 #![cfg(feature = "__test-helpers")]
 
@@ -54,6 +55,10 @@ struct BandRequestProbe {
 /// Field tags from `StockHistoryTradeRequestQuery`.
 #[derive(Clone, PartialEq, prost::Message)]
 struct BandParamsProbe {
+    #[prost(string, optional, tag = "3")]
+    start_time: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    end_time: Option<String>,
     #[prost(string, optional, tag = "6")]
     start_date: Option<String>,
     #[prost(string, optional, tag = "7")]
@@ -156,7 +161,7 @@ impl MockScript {
     /// assert the exact windows the shard overrides put on the wire.
     fn seen_requests(&self) -> Vec<BandParamsProbe> {
         let mut seen = self.requests.lock().unwrap().clone();
-        seen.sort_by_key(|p| p.start_date.clone());
+        seen.sort_by_key(|p| (p.start_date.clone(), p.start_time.clone()));
         seen
     }
 }
@@ -225,6 +230,7 @@ async fn handle_stream(
     let decoded = BandRequestProbe::decode(payload)?;
     let probe = decoded.params.unwrap_or_default();
     let band_key = probe.start_date.clone().unwrap_or_default();
+    let probe_window = (probe.start_time.clone(), probe.end_time.clone());
     script.requests.lock().unwrap().push(probe);
 
     let band = script
@@ -232,7 +238,13 @@ async fn handle_stream(
         .get(&band_key)
         .unwrap_or_else(|| panic!("request for unscripted band {band_key:?}"));
     let attempt = band.attempts.fetch_add(1, Ordering::Relaxed);
-    let reply = band.responses[attempt.min(band.responses.len() - 1)].clone();
+    let mut reply = band.responses[attempt.min(band.responses.len() - 1)].clone();
+    let ms = |time: &Option<String>| time.as_deref().map(ms_of_day);
+    if let (Some(start), Some(end)) = (ms(&probe_window.0), ms(&probe_window.1)) {
+        for rows in &mut reply.chunks {
+            rows.retain(|row| (start..=end).contains(&row.0));
+        }
+    }
 
     if reply.chunks.is_empty() && reply.status != 0 {
         // Trailers-only response: `grpc-status` on the HEADERS frame
@@ -274,6 +286,18 @@ async fn handle_stream(
     );
     send_stream.send_trailers(trailers)?;
     Ok(())
+}
+
+/// Milliseconds of the day of a wire time, `HH:MM:SS` or `HH:MM:SS.mmm`.
+fn ms_of_day(time: &str) -> i64 {
+    let (hms, millis) = time.split_once('.').unwrap_or((time, "0"));
+    let mut parts = hms.split(':').map(|part| part.parse::<i64>().unwrap());
+    let (h, m, s) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    ((h * 60 + m) * 60 + s) * 1_000 + millis.parse::<i64>().unwrap()
 }
 
 /// Compose a length-prefixed gRPC frame from a protobuf message.
@@ -659,6 +683,69 @@ async fn streaming_sharded_pull_retries_a_band_that_fails_before_delivery() {
     let mut rows = std::mem::take(&mut *sink.lock().unwrap());
     rows.sort_unstable();
     assert_eq!(rows, vec![101, 102, 201, 202]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_banded_pull_stitches_its_overlapping_windows() {
+    // A single-day tick pull with an intraday window at pool width 2
+    // cuts two time bands on the buffered path. Each band request must
+    // carry its own inclusive window on the wire, the first running five
+    // seconds past the second's start, with the query's date range
+    // forwarded verbatim. The rows come in the order the server received
+    // them: 103 was received after 102 though its timestamp is before the
+    // seam at 12:45:00.000, so it lands in the first band only, and 102 in
+    // both. The merge must stitch the bands back into exactly that order
+    // from those two requests alone, with no third request to fall back on.
+    let rows = vec![
+        (34_200_000, 100, 20_240_101),
+        (45_899_000, 101, 20_240_101),
+        (45_900_100, 102, 20_240_101),
+        (45_899_990, 103, 20_240_101),
+        (45_906_000, 104, 20_240_101),
+        (57_600_000, 105, 20_240_101),
+    ];
+    let script = MockScript::new(vec![(DAY1, vec![BandResponse::ok(vec![rows])])]);
+    let mock = spawn_band_mock(Arc::clone(&script)).await;
+    let client = client_for_mock(&mock, 2).await;
+    let query = || {
+        client
+            .stock_history_trade("AAPL")
+            .start_date(DAY1)
+            .end_date(DAY1)
+            .start_time("09:30:00")
+            .end_time("16:00:00")
+    };
+
+    let ticks = query().await.expect("time-banded pull");
+
+    let band = |start: &str, end: &str| BandParamsProbe {
+        start_time: Some(start.into()),
+        end_time: Some(end.into()),
+        start_date: Some(DAY1.into()),
+        end_date: Some(DAY1.into()),
+    };
+    assert_eq!(
+        script.seen_requests(),
+        vec![
+            band("09:30:00.000", "12:45:04.999"),
+            band("12:45:00.000", "16:00:00.000"),
+        ]
+    );
+    assert_eq!(prices(&ticks), vec![100, 101, 102, 103, 104, 105]);
+
+    // The streaming path cannot stitch, so it sends the day as one request.
+    let sink: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sink);
+    query()
+        .stream(move |ticks| seen.lock().unwrap().extend(prices(ticks)))
+        .await
+        .expect("streamed pull");
+    assert_eq!(script.requests.lock().unwrap().len(), 3);
+    assert_eq!(
+        script.requests.lock().unwrap()[2].start_time.as_deref(),
+        Some("09:30:00")
+    );
+    assert_eq!(*sink.lock().unwrap(), vec![100, 101, 102, 103, 104, 105]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
