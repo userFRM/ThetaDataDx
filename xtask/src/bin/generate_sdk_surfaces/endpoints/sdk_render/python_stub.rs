@@ -227,6 +227,8 @@ fn render_builder_class(endpoint: &GeneratedEndpoint) -> String {
 fn render_stub_sync(endpoint: &GeneratedEndpoint) -> String {
     let mut out = String::new();
     let return_type = stub_return_type(endpoint);
+    let mut doc = compose_endpoint_doc(endpoint);
+    push_stream_note(&mut doc, endpoint);
     write_signature(
         &mut out,
         endpoint.name,
@@ -234,7 +236,7 @@ fn render_stub_sync(endpoint: &GeneratedEndpoint) -> String {
         &return_type,
         SignatureKind::Method,
     );
-    write_docstring(&mut out, &compose_endpoint_doc(endpoint));
+    write_docstring(&mut out, &doc);
     out
 }
 
@@ -247,6 +249,7 @@ fn render_stub_async(endpoint: &GeneratedEndpoint) -> String {
          resolves the request off the calling thread so a running event \
          loop keeps servicing other coroutines.",
     );
+    push_stream_note(&mut doc, endpoint);
     write_signature(
         &mut out,
         &format!("{}_async", endpoint.name),
@@ -256,6 +259,25 @@ fn render_stub_async(endpoint: &GeneratedEndpoint) -> String {
     );
     write_docstring(&mut out, &doc);
     out
+}
+
+/// Close a buffered method's docstring of an endpoint that streams with the
+/// note that it holds the whole response and where its stream lives.
+fn push_stream_note(doc: &mut String, endpoint: &GeneratedEndpoint) {
+    if !endpoint_streams(endpoint) {
+        return;
+    }
+    if !doc.ends_with('\n') {
+        doc.push('\n');
+    }
+    write!(
+        doc,
+        "\nLoads the whole response into memory; for a large pull, stream it \
+         chunk by chunk with `{}_builder(...).stream(handler)` or \
+         `.stream_async(handler)`.",
+        endpoint.name
+    )
+    .unwrap();
 }
 
 fn render_stub_builder(endpoint: &GeneratedEndpoint) -> String {

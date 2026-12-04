@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The large-response warning names a streaming call every language has.** When a buffered call crossed `warn_on_buffered_threshold_bytes`, the warning told you to use `.stream(handler)` instead, which is the Rust builder's method. In Python the plain method returns the whole list and the streaming call lives on `<endpoint>_builder(...)`, and TypeScript has no builder at all, so the advice pointed at a method that did not exist there. The warning now names the streaming call for Rust, Python, TypeScript and C++, and the Request Sizing page it links to does the same.
+- **Buffered history methods say that they hold the whole response.** In Python and TypeScript, the docstring of every plain history, at-time and flat-file method, and of its async companion, read as if it were the only way to make the call, though it returns the whole response as one list in memory. Each now says so and names the call that streams the same request chunk by chunk: `<endpoint>_builder(...).stream(handler)` or `.stream_async(handler)` in Python, `<endpoint>Stream` in TypeScript.
 
 ## [0.11.0] - 2026-12-01
 

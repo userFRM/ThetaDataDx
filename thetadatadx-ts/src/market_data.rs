@@ -91,7 +91,7 @@ macro_rules! ts_endpoint {
             dates $dates:tt
         }
     ) => {
-        ts_endpoint! { @req [$($req)*] [] $opt { $ctx $attrs $shape $name $ret $js $opts $tjs [
+        ts_endpoint! { @note $shape $js [
             $(#[doc = $doc])*
             $(
                 #[doc = ""]
@@ -99,7 +99,19 @@ macro_rules! ts_endpoint {
                 #[doc = "- `" $dp0 "`: `" $dq0 $dv0 $dq0 "`"]
                 $(#[doc = "- `" $dp "`: `" $dq $dv $dq "`"])*
             )?
+        ] [$($req)*] $opt { $ctx $attrs $shape $name $ret $js $opts $tjs } }
+    };
+    // A chunked endpoint's method says it holds the whole response and names
+    // its stream.
+    (@note chunked $js:ident [$($doc:tt)*] $req:tt $opt:tt { $($k:tt)* }) => {
+        ts_endpoint! { @req $req [] $opt { $($k)* [
+            $($doc)*
+            #[doc = ""]
+            #[doc = "Loads the whole response into memory; for a large pull, stream it chunk by chunk with `" $js "Stream`."]
         ] } }
+    };
+    (@note $shape:ident $js:ident $docs:tt $req:tt $opt:tt { $($k:tt)* }) => {
+        ts_endpoint! { @req $req [] $opt { $($k)* $docs } }
     };
     (@req [{ $p:ident $a:ident req Symbols $v:tt $d:tt } $($more:tt)*] [$($out:tt)*] $($k:tt)*) => {
         ts_endpoint! { @req [$($more)*] [$($out)* { $a Symbols [Either<String, Vec<String>>] }] $($k)* }

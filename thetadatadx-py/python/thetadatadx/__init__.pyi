@@ -7143,6 +7143,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7173,6 +7175,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7200,6 +7204,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7231,6 +7237,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7262,6 +7270,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7290,6 +7300,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_at_time_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7318,6 +7330,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_at_time_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7330,6 +7344,8 @@ class _AsyncMarketData:
         """Fetch the end-of-day report of every stock for one date. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7356,6 +7372,8 @@ class _AsyncMarketData:
         """Fetch every stock trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7382,6 +7400,8 @@ class _AsyncMarketData:
         """Fetch every stock's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -7489,6 +7509,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_list_contracts_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8023,6 +8045,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8057,6 +8081,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8091,6 +8117,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8126,6 +8154,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8164,6 +8194,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8193,6 +8225,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_open_interest_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8232,6 +8266,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8277,6 +8313,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8319,6 +8357,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8367,6 +8407,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8410,6 +8452,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8457,6 +8501,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8499,6 +8545,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8547,6 +8595,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8590,6 +8640,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8637,6 +8689,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8679,6 +8733,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8727,6 +8783,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8770,6 +8828,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8817,6 +8877,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8859,6 +8921,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8907,6 +8971,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8950,6 +9016,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -8997,6 +9065,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9038,6 +9108,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_implied_volatility_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9080,6 +9152,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_implied_volatility_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9110,6 +9184,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_at_time_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9138,6 +9214,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_at_time_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9150,6 +9228,8 @@ class _AsyncMarketData:
         """Fetch the end-of-day report of every option contract for one date. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9176,6 +9256,8 @@ class _AsyncMarketData:
         """Fetch every option trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9202,6 +9284,8 @@ class _AsyncMarketData:
         """Fetch the open interest of every option contract for one date. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_open_interest_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9228,6 +9312,8 @@ class _AsyncMarketData:
         """Fetch every option contract's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9351,6 +9437,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9378,6 +9466,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9407,6 +9497,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_price_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9426,6 +9518,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_at_time_price_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9438,6 +9532,8 @@ class _AsyncMarketData:
         """Fetch the end-of-day report of every index for one date. The vendor keeps the most recent 7 calendar days.
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9525,6 +9621,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `interest_rate_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9543,6 +9641,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `corporate_action_dividend_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9561,6 +9661,8 @@ class _AsyncMarketData:
 
 
         Awaitable companion of the sync variant. The returned object resolves the request off the calling thread so a running event loop keeps servicing other coroutines.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `corporate_action_split_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9736,6 +9838,8 @@ class MarketDataView(_AsyncMarketData):
         """Fetch end-of-day stock data for a date range. Returns OHLCV + bid/ask per trading day.
 
         Since the equity SIPs only generate a partial EOD report, Theta Data generates a national EOD report at 17:15 ET each day. ``created`` represents the datetime the report was generated and ``last_trade`` represents the datetime of the last trade. The quote in the response represents the last NBBO reported by CTA or UTP at the time of report generation. You can read more about EOD & OHLC data here. Theta Data plans to avail SIP EOD reports in the near future.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9772,6 +9876,8 @@ class MarketDataView(_AsyncMarketData):
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `venue`: `"nqb"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9803,6 +9909,8 @@ class MarketDataView(_AsyncMarketData):
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `venue`: `"nqb"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9838,6 +9946,8 @@ class MarketDataView(_AsyncMarketData):
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
         - `venue`: `"nqb"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9873,6 +9983,8 @@ class MarketDataView(_AsyncMarketData):
         - `exclusive`: `true`
         - `venue`: `"nqb"`
         - `use_time_based_trade_quote`: `false`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_history_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9905,6 +10017,8 @@ class MarketDataView(_AsyncMarketData):
 
         Defaults (upstream):
         - `venue`: `"nqb"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_at_time_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9940,6 +10054,8 @@ class MarketDataView(_AsyncMarketData):
 
         Defaults (upstream):
         - `venue`: `"nqb"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_at_time_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -9959,7 +10075,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> EodTickList:
-        """Fetch the end-of-day report of every stock for one date. The vendor keeps the most recent 7 calendar days."""
+        """Fetch the end-of-day report of every stock for one date. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def stock_flat_file_eod_builder(
@@ -9987,7 +10106,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
-        """Fetch every stock trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days."""
+        """Fetch every stock trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def stock_flat_file_trade_quote_builder(
@@ -10015,7 +10137,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> IntervalQuoteTickList:
-        """Fetch every stock's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days."""
+        """Fetch every stock's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `stock_flat_file_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def stock_flat_file_quote_builder(
@@ -10140,6 +10265,8 @@ class MarketDataView(_AsyncMarketData):
         If the ``symbol`` parameter is specified, the returned contracts will be filtered to match the symbol.
         When ``symbol`` is omitted the full universe of contracts for that date is returned.
         This endpoint is updated real-time.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_list_contracts_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10749,6 +10876,8 @@ class MarketDataView(_AsyncMarketData):
         Defaults (upstream):
         - `strike`: `"*"`
         - `right`: `"both"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10790,6 +10919,8 @@ class MarketDataView(_AsyncMarketData):
         - `interval`: `"1s"`
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10829,6 +10960,8 @@ class MarketDataView(_AsyncMarketData):
         - `right`: `"both"`
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10869,6 +11002,8 @@ class MarketDataView(_AsyncMarketData):
         - `interval`: `"1s"`
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10912,6 +11047,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `exclusive`: `true`
         - `use_time_based_trade_quote`: `false`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10946,6 +11083,8 @@ class MarketDataView(_AsyncMarketData):
         Defaults (upstream):
         - `strike`: `"*"`
         - `right`: `"both"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_open_interest_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -10990,6 +11129,8 @@ class MarketDataView(_AsyncMarketData):
         - `version`: `"latest"`
         - `underlyer_use_nbbo`: `false`
         - `option_use_nbbo`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11042,6 +11183,8 @@ class MarketDataView(_AsyncMarketData):
         - `underlyer_use_nbbo`: `false`
         - `option_use_nbbo`: `true`
         - `implied_vol_method`: `"own_quote"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11091,6 +11234,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11144,6 +11289,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `implied_vol_method`: `"own_quote"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11192,6 +11339,8 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11244,6 +11393,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_all_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11291,6 +11442,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11344,6 +11497,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `implied_vol_method`: `"own_quote"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11392,6 +11547,8 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11444,6 +11601,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_first_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11491,6 +11650,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11544,6 +11705,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `implied_vol_method`: `"own_quote"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11592,6 +11755,8 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11644,6 +11809,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_second_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11691,6 +11858,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11744,6 +11913,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `implied_vol_method`: `"own_quote"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11792,6 +11963,8 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11844,6 +12017,8 @@ class MarketDataView(_AsyncMarketData):
         - `binomial_steps`: `101`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_binomial_trade_greeks_third_order_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11890,6 +12065,8 @@ class MarketDataView(_AsyncMarketData):
         - `end_time`: `"16:00:00"`
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_greeks_implied_volatility_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11937,6 +12114,8 @@ class MarketDataView(_AsyncMarketData):
         - `rate_type`: `"sofr"`
         - `version`: `"latest"`
         - `perf_boost_intraday`: `true`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_history_trade_greeks_implied_volatility_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -11972,6 +12151,8 @@ class MarketDataView(_AsyncMarketData):
         Defaults (upstream):
         - `strike`: `"*"`
         - `right`: `"both"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_at_time_trade_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12008,6 +12189,8 @@ class MarketDataView(_AsyncMarketData):
         Defaults (upstream):
         - `strike`: `"*"`
         - `right`: `"both"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_at_time_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12028,7 +12211,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> EodTickList:
-        """Fetch the end-of-day report of every option contract for one date. The vendor keeps the most recent 7 calendar days."""
+        """Fetch the end-of-day report of every option contract for one date. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def option_flat_file_eod_builder(
@@ -12056,7 +12242,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> TradeQuoteTickList:
-        """Fetch every option trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days."""
+        """Fetch every option trade of one date, each paired with the NBBO quote at the time of the trade. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_trade_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def option_flat_file_trade_quote_builder(
@@ -12084,7 +12273,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> OpenInterestTickList:
-        """Fetch the open interest of every option contract for one date. The vendor keeps the most recent 7 calendar days."""
+        """Fetch the open interest of every option contract for one date. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_open_interest_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def option_flat_file_open_interest_builder(
@@ -12112,7 +12304,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> IntervalQuoteTickList:
-        """Fetch every option contract's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days."""
+        """Fetch every option contract's 1-minute NBBO quote intervals for one date: one row per minute in which a new quote was reported. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `option_flat_file_quote_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def option_flat_file_quote_builder(
@@ -12254,6 +12449,8 @@ class MarketDataView(_AsyncMarketData):
         """Fetch end-of-day index data for a date range.
 
         - Since the indices feeds do not provide a national EOD report, Theta Data generates a national EOD report at 17:15 each day.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12287,6 +12484,8 @@ class MarketDataView(_AsyncMarketData):
         - `interval`: `"1s"`
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_ohlc_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12322,6 +12521,8 @@ class MarketDataView(_AsyncMarketData):
         - `interval`: `"1s"`
         - `start_time`: `"09:30:00"`
         - `end_time`: `"16:00:00"`
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_history_price_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12345,6 +12546,8 @@ class MarketDataView(_AsyncMarketData):
 
         - Retrieves historical indices price reports. Exchanges typically generate a price report every second for popular indices like SPX.
         - The ``time_of_day`` parameter represents the 00:00:00.000 ET that the price should be provided for.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_at_time_price_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12364,7 +12567,10 @@ class MarketDataView(_AsyncMarketData):
         *,
         timeout_ms: Optional[int] = None,
     ) -> EodTickList:
-        """Fetch the end-of-day report of every index for one date. The vendor keeps the most recent 7 calendar days."""
+        """Fetch the end-of-day report of every index for one date. The vendor keeps the most recent 7 calendar days.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `index_flat_file_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
+        """
         ...
 
     def index_flat_file_eod_builder(
@@ -12462,6 +12668,8 @@ class MarketDataView(_AsyncMarketData):
           `SOFR`, `TREASURY_M1`, `TREASURY_M3`, `TREASURY_M6`,
           `TREASURY_Y1`, `TREASURY_Y2`, `TREASURY_Y3`, `TREASURY_Y5`,
           `TREASURY_Y7`, `TREASURY_Y10`, `TREASURY_Y20`, `TREASURY_Y30`.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `interest_rate_history_eod_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12486,6 +12694,8 @@ class MarketDataView(_AsyncMarketData):
 
         - Returns the dividend events for a symbol with an ex-date between the specified dates (inclusive).
         - One row per payment, not per tax-character component, so summing `amount` over a period gives that period's total. Where the source published a payment only as its parts, those parts are returned instead and flagged with `is_component`; a payment is never returned both ways.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `corporate_action_dividend_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
@@ -12510,6 +12720,8 @@ class MarketDataView(_AsyncMarketData):
 
         - Returns the split events for a symbol with an effective date between the specified dates (inclusive). One row per split event.
         - A 4-for-1 forward split reports `before_shares` 1, `after_shares` 4, `split_ratio` 0.25 and `event_code` SD. A 1-for-10 reverse split reports `before_shares` 10, `after_shares` 1, `split_ratio` 10 and `event_code` CONSD.
+
+        Loads the whole response into memory; for a large pull, stream it chunk by chunk with `corporate_action_split_builder(...).stream(handler)` or `.stream_async(handler)`.
         """
         ...
 
