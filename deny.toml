@@ -35,9 +35,17 @@ no-default-features = false
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
-# No advisories ignored. If a RUSTSEC fires, fix the dependency — or
-# document the exception here with a concrete `# Reason:` comment.
-ignore = []
+# If a RUSTSEC fires, fix the dependency, or document the exception here
+# with a concrete `# Reason:` comment.
+ignore = [
+    # Reason: chrono and chrono-tz are marked unmaintained, not vulnerable,
+    # and no release resolves either. No workspace crate depends on them
+    # directly: chrono arrives only through arrow-rs (arrow-arith,
+    # arrow-array, arrow-cast, arrow-csv, arrow-json) and chrono-tz only
+    # through polars-arrow. Drop these entries once both move off them.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained chrono, only reached through arrow-rs" },
+    { id = "RUSTSEC-2026-0555", reason = "unmaintained chrono-tz, only reached through polars-arrow" },
+]
 
 [licenses]
 # Workspace crates (thetadatadx, FFI shim, SDK shims, tools) are
