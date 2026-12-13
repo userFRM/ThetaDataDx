@@ -719,11 +719,12 @@ macro_rules! endpoint_query {
             fn plan(
                 &self,
                 client: &MarketDataClient,
+                cut_window: bool,
             ) -> Option<$crate::mdds::shard::ShardPlan> {
                 #[allow(unused_mut)] // Reason: queries with no shardable fields expand no projection arm.
                 let mut shard_query = $crate::mdds::shard::ShardQuery::default();
                 $(shard_read_field!(shard_query, self, $field);)*
-                $crate::mdds::shard::auto_plan(client, stringify!($name), &shard_query)
+                $crate::mdds::shard::auto_plan(client, stringify!($name), &shard_query, cut_window)
             }
 
             fn band(
@@ -827,6 +828,16 @@ macro_rules! shard_read_field {
 /// own axis fields are touched; every other parameter is forwarded
 /// verbatim, so each shard is a normal terminal-parity query.
 macro_rules! shard_apply_field {
+    ($params:ident, $band:ident, start_time) => {
+        if let $crate::mdds::shard::ShardBand::Time { start_time, .. } = $band {
+            $crate::mdds::shard::set_wire_str(&mut $params.start_time, start_time);
+        }
+    };
+    ($params:ident, $band:ident, end_time) => {
+        if let $crate::mdds::shard::ShardBand::Time { end_time, .. } = $band {
+            $crate::mdds::shard::set_wire_str(&mut $params.end_time, end_time);
+        }
+    };
     ($params:ident, $band:ident, start_date) => {
         if let $crate::mdds::shard::ShardBand::Date { start_date, .. } = $band {
             $crate::mdds::shard::set_wire_str(&mut $params.start_date, start_date);
@@ -847,11 +858,11 @@ macro_rules! shard_apply_field {
     ($params:ident, $band:ident, contract_spec) => {
         if let Some(cs) = $params.contract_spec.as_mut() {
             let right = match $band {
-                $crate::mdds::shard::ShardBand::Date { right, .. } => right.as_deref(),
-                $crate::mdds::shard::ShardBand::Right { right } => Some(right.as_str()),
+                $crate::mdds::shard::ShardBand::Time { right, .. }
+                | $crate::mdds::shard::ShardBand::Date { right, .. } => right,
                 $crate::mdds::shard::ShardBand::Expiration { expiration, right } => {
                     $crate::mdds::shard::set_wire_str(&mut cs.expiration, expiration);
-                    right.as_deref()
+                    right
                 }
             };
             if let Some(right) = right {
@@ -993,8 +1004,9 @@ macro_rules! parsed_endpoint {
             /// Under [`crate::config::BulkFetchPolicy::Auto`] (the
             /// default), a history pull large enough to clear the
             /// fan-out break-even is split into disjoint
-            /// bands (the same plan the buffered `.await` path uses,
-            /// see `mdds/shard.rs`), and every band streams
+            /// bands (the plan the buffered `.await` path uses, except
+            /// that a single day is never cut into time windows, see
+            /// `mdds/shard.rs`), and every band streams
             /// concurrently as its own top-level request, forwarding
             /// each chunk to `handler` as it arrives. Every chunk is
             /// still delivered exactly once and chunks stay intact;
@@ -1260,10 +1272,11 @@ macro_rules! stream_endpoint {
             ///
             /// # Bulk-fetch sharding
             ///
-            /// Under [`crate::config::BulkFetchPolicy::Auto`] (the default), a
-            /// history pull large enough to clear the fan-out break-even is
-            /// split into disjoint bands (the same plan the buffered
-            /// sibling builder uses, see `mdds/shard.rs`), and every band
+            /// Under [`crate::config::BulkFetchPolicy::Auto`] (opt in; the
+            /// default is `Off`), a history pull large enough to clear the
+            /// fan-out break-even is split into disjoint bands (the plan the buffered sibling
+            /// builder uses, except that a single day is never cut into time
+            /// windows, see `mdds/shard.rs`), and every band
             /// streams concurrently as its own top-level request, forwarding
             /// each chunk to `handler` as it arrives. Every chunk is still
             /// delivered exactly once and chunks stay intact; only ORDER

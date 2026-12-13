@@ -17,10 +17,10 @@ macro_rules! tick_structs {
 /// contract helpers.
 macro_rules! tick_struct {
     ($name:ident pod $($rest:tt)*) => {
-        tick_struct! { @struct [#[derive(Debug, Clone, Copy)] #[repr(C)]] $name $($rest)* }
+        tick_struct! { @struct [#[derive(Debug, Clone, Copy, PartialEq)] #[repr(C)]] $name $($rest)* }
     };
     ($name:ident owned $($rest:tt)*) => {
-        tick_struct! { @struct [#[derive(Debug, Clone)] #[repr(C)]] $name $($rest)* }
+        tick_struct! { @struct [#[derive(Debug, Clone, PartialEq)] #[repr(C)]] $name $($rest)* }
     };
     (@struct [$($attrs:tt)*] $name:ident contract [$($exp:ident $strike:ident $right:ident)?]
         doc [$head:tt [$($n:tt)?] [$($tail:tt)?]] summary $summary:tt more [$($more:tt)*]

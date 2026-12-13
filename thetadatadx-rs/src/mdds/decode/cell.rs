@@ -658,6 +658,7 @@ macro_rules! tick_decoder {
         }
 
         tick_decoder! { @chain $name $contract }
+        tick_decoder! { @window $name $timestamps }
     };
     (@parse CalendarDay $($rest:tt)*) => {};
     (@parse OptionContract $($rest:tt)*) => {};
@@ -752,6 +753,21 @@ macro_rules! tick_decoder {
     (@chain $name:ident []) => {
         impl crate::mdds::shard::ChainSortKey for $name {
             fn chain_sort_key(&self) -> Option<crate::mdds::shard::ChainKey> {
+                None
+            }
+        }
+    };
+    // A time band selects rows by the time of the primary timestamp.
+    (@window $name:ident [{ timestamp_ms $date:ident $ms:ident } $($rest:tt)*]) => {
+        impl crate::mdds::shard::WindowTime for $name {
+            fn window_ms(&self) -> Option<i64> {
+                Some(i64::from(self.$ms))
+            }
+        }
+    };
+    (@window $name:ident $other:tt) => {
+        impl crate::mdds::shard::WindowTime for $name {
+            fn window_ms(&self) -> Option<i64> {
                 None
             }
         }

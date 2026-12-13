@@ -69,7 +69,7 @@ Pick the client by what else you need (streaming, sync calls, a smaller surface)
 
 ## One giant request, split for you
 
-The pattern above parallelizes work you have already split into many requests. The SDK also does the reverse for you: a **single** large history request is split into pieces of whole days, or within one day into whole contracts of an option chain, run in parallel across the request pool, and reassembled into exactly the rows one request would have returned. You write one ordinary query and it runs at your configured concurrency. Turn it on with `bulk_fetch = "auto"`.
+The pattern above parallelizes work you have already split into many requests. The SDK also does the reverse for you: a **single** large history request is split into pieces of whole days, or within one day into pieces of the day or whole contracts of an option chain, run in parallel across the request pool, and reassembled into exactly the rows one request would have returned. You write one ordinary query and it runs at your configured concurrency. Turn it on with `bulk_fetch = "auto"`.
 
 See [Bulk Downloads](/articles/bulk-downloads) for the full picture: how the split works, buffered versus streaming delivery, the `bulk_fetch` and `shard_concurrency` knobs, API examples, and measured performance.
 

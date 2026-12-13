@@ -32,7 +32,7 @@ use super::macros::{
     request_limits, run_streaming_retry_loop, run_unary_retry_loop, run_with_optional_deadline,
     warn_buffered_response_size,
 };
-use super::shard::{ChainSortKey, ShardBand, ShardPlan, ShardStreamFuture};
+use super::shard::{ChainSortKey, ShardBand, ShardPlan, ShardStreamFuture, WindowTime};
 
 /// The wire query of one generated endpoint, with what the endpoint runtime
 /// needs to send it.
@@ -43,7 +43,9 @@ use super::shard::{ChainSortKey, ShardBand, ShardPlan, ShardStreamFuture};
 /// each endpoint's query type.
 pub(crate) trait EndpointQuery: Send + Sync {
     /// The bulk-fetch plan for this query, `None` to send it on one stream.
-    fn plan(&self, client: &MarketDataClient) -> Option<ShardPlan>;
+    /// `cut_window` lets it cut a single day into time windows, which only
+    /// a caller that stitches their seams can take.
+    fn plan(&self, client: &MarketDataClient, cut_window: bool) -> Option<ShardPlan>;
 
     /// This query narrowed to one band of its plan; every other parameter
     /// is forwarded as issued.
@@ -477,7 +479,7 @@ impl MarketDataClient {
         parse: TickParser<T>,
     ) -> Result<Ticks<T>, Error>
     where
-        T: WireColumns + ChainSortKey + Clone + Send + 'static,
+        T: WireColumns + ChainSortKey + WindowTime + PartialEq + Clone + Send + 'static,
     {
         let (deadline, idle) =
             request_limits(deadline, self.config().market_data.request_timeout_secs);
@@ -486,7 +488,9 @@ impl MarketDataClient {
             metrics::counter!("thetadatadx.grpc.requests", "endpoint" => endpoint).increment(1);
             let started = std::time::Instant::now();
             let query = query?;
-            let ticks = match super::shard::resolve_plan(self, query.plan(self)).await {
+            // The merge stitches the seams of time windows, so this plan may
+            // cut a single day into them.
+            let sharded = match super::shard::resolve_plan(self, query.plan(self, true)).await {
                 Some(plan) => {
                     // One independent top-level request per band. Each
                     // spawned task acquires its OWN request permit; this
@@ -558,10 +562,17 @@ impl MarketDataClient {
                     // Join in band order (an empty band folds to zero rows),
                     // then merge the typed bands into the output row order.
                     // Any other band error fails the whole query, as a single
-                    // stream's error would.
-                    let ticks = super::shard::merge_typed_in_order(
+                    // stream's error would. A seam the merge cannot stitch
+                    // leaves `None`, and the query runs as one request below.
+                    super::shard::merge_typed_in_order(
                         super::shard::join_shards(tasks).await?,
-                    )?;
+                        &plan.bands,
+                    )?
+                }
+                None => None,
+            };
+            let ticks = match sharded {
+                Some(ticks) => {
                     metrics::histogram!("thetadatadx.grpc.latency_ms", "endpoint" => endpoint)
                         .record(started.elapsed().as_secs_f64() * 1_000.0);
                     ticks
@@ -652,7 +663,10 @@ impl MarketDataClient {
             let callback = tokio::sync::Mutex::new(callback);
             let stopped = AtomicBool::new(false);
             let (callback, stopped) = (&callback, &stopped);
-            match super::shard::resolve_plan(self, query.plan(self)).await {
+            // Chunks go to the callback as they arrive, so no seam between
+            // time windows could be stitched: a single day is never cut by
+            // time here.
+            match super::shard::resolve_plan(self, query.plan(self, false)).await {
                 Some(plan) => {
                     let policy = &self.config().retry;
                     let mut bands: Vec<ShardStreamFuture<'_>> =
