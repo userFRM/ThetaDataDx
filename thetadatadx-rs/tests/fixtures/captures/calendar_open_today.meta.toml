@@ -1,7 +1,7 @@
 # Captured from prod MDDS on 2026-04-21 (open day) via:
 #   thetadatadx calendar open_today
 # Single-row response. The v3 server omits the `date` column; the
-# hand-written `parse_calendar_days_v3` decoder fills it with 0.
+# hand-written `CalendarDay` row decoder fills it with 0.
 
 endpoint = "calendar_open_today"
 tick_type = "CalendarDay"

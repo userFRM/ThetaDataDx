@@ -145,7 +145,7 @@ fn decode_captures_stock_history_trade_quote() {
         &table,
         thetadatadx::decode::decode_response::<TradeQuoteTick>,
     )
-    .expect("parse_trade_quote_ticks");
+    .expect("TradeQuoteTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");
@@ -192,7 +192,7 @@ fn decode_captures_option_history_trade_quote() {
         &table,
         thetadatadx::decode::decode_response::<TradeQuoteTick>,
     )
-    .expect("parse_trade_quote_ticks");
+    .expect("TradeQuoteTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -231,7 +231,7 @@ fn decode_captures_stock_history_eod() {
     assert_row_count(&meta, table.data_table.len());
 
     let ticks: Vec<EodTick> = decode_table(&table, thetadatadx::decode::decode_response::<EodTick>)
-        .expect("parse_eod_ticks");
+        .expect("EodTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -267,7 +267,7 @@ fn decode_captures_option_history_greeks_all() {
         &table,
         thetadatadx::decode::decode_response::<GreeksAllTick>,
     )
-    .expect("parse_greeks_all_ticks");
+    .expect("GreeksAllTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -327,7 +327,7 @@ fn decode_captures_option_history_trade() {
 
     let ticks: Vec<TradeTick> =
         decode_table(&table, thetadatadx::decode::decode_response::<TradeTick>)
-            .expect("parse_trade_ticks");
+            .expect("TradeTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -367,7 +367,7 @@ fn decode_captures_option_snapshot_ohlc() {
 
     let ticks: Vec<OhlcTick> =
         decode_table(&table, thetadatadx::decode::decode_response::<OhlcTick>)
-            .expect("parse_ohlc_ticks");
+            .expect("OhlcTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -406,7 +406,7 @@ fn decode_captures_calendar_open_today() {
     // Calendar uses the hand-written v3 parser, not a generated tick parser.
     let days: Vec<CalendarDay> =
         decode_table(&table, thetadatadx::decode::decode_response::<CalendarDay>)
-            .expect("parse_calendar_days_v3");
+            .expect("CalendarDay rows decode");
     assert_eq!(days.len(), table.data_table.len());
 
     let first = days.first().unwrap();
@@ -439,7 +439,7 @@ fn decode_captures_corporate_action_dividend() {
 
     let rows: Vec<Dividend> =
         decode_table(&table, thetadatadx::decode::decode_response::<Dividend>)
-            .expect("parse_dividends");
+            .expect("Dividend rows decode");
     assert_eq!(rows.len(), table.data_table.len());
 
     let first = rows.first().unwrap();
@@ -507,8 +507,8 @@ fn decode_captures_corporate_action_split() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let rows: Vec<Split> =
-        decode_table(&table, thetadatadx::decode::decode_response::<Split>).expect("parse_splits");
+    let rows: Vec<Split> = decode_table(&table, thetadatadx::decode::decode_response::<Split>)
+        .expect("Split rows decode");
     assert_eq!(rows.len(), table.data_table.len());
 
     let first = rows.first().unwrap();

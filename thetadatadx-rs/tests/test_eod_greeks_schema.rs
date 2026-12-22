@@ -113,7 +113,7 @@ fn decode_greeks_eod_carries_twelve_eod_columns_and_every_greek() {
         &table,
         thetadatadx::decode::decode_response::<GreeksEodTick>,
     )
-    .expect("parse_greeks_eod_ticks");
+    .expect("GreeksEodTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");
@@ -214,7 +214,7 @@ fn decode_index_at_time_price_carries_seven_trade_side_columns() {
         &table,
         thetadatadx::decode::decode_response::<IndexPriceAtTimeTick>,
     )
-    .expect("parse_index_price_at_time_ticks");
+    .expect("IndexPriceAtTimeTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");

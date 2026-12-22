@@ -14,7 +14,7 @@
 //!
 //! 1. The 2-field struct shape (any future `ms_of_day` resurrection
 //!    breaks the construct-by-name in `Ok(InterestRateTick { date, rate })`
-//!    inside the generated `parse_interest_rate_ticks` parser).
+//!    inside the generated `InterestRateTick` row decoder).
 //! 2. The Text-ISO-date decode path through `row_date` (see
 //!    `thetadatadx-rs/src/mdds/decode/cell.rs::row_date` — Text arm
 //!    routes through `parse_iso_date`).

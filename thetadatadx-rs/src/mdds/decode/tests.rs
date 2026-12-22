@@ -787,8 +787,8 @@ fn parse_trade_ticks_propagates_type_mismatch() {
 // helpers `row_number` / `row_date` /
 // etc. surface it as `TypeMismatch { observed: "Unset" }`. These
 // tests pin that behaviour on the call-sites that must not coalesce
-// `NullValue | None` to zero: `parse_option_contracts_v3`,
-// `parse_calendar_days_v3`, the EOD helpers the tick table expands, and
+// `NullValue | None` to zero: the `OptionContract` and `CalendarDay` row
+// decoders, the EOD helpers the tick table expands, and
 // the injected `expiration` / `right` fields of a `#[contract_id]` tick.
 
 #[test]
@@ -863,7 +863,7 @@ fn parse_calendar_days_v3_errors_on_unset_open_time() {
 
 #[test]
 fn parse_eod_ticks_errors_on_unset_cell() {
-    // `parse_eod_ticks` expands from the tick table over the `row_eod_*`
+    // `EodTick`'s row decoder expands from the tick table over the `row_eod_*`
     // cell decoders; one test pins the shared path.
     let table = proto::DataTable {
         headers: vec!["timestamp".into(), "open".into()],
@@ -884,7 +884,7 @@ fn parse_eod_ticks_errors_on_unset_cell() {
 
 #[test]
 fn parse_trade_ticks_errors_on_unset_injected_expiration() {
-    // `parse_trade_ticks` expands from a `#[contract_id]` tick table entry;
+    // `TradeTick`'s row decoder expands from a `#[contract_id]` tick table entry;
     // an `expiration` header in the server payload triggers the injected
     // `expiration` / `strike` / `right` decode. An unset cell there must
     // fail loud rather than coalesce to 0.
@@ -1248,7 +1248,7 @@ fn parse_greeks_all_ticks_decodes_third_order_subset_with_silent_gaps() {
     assert_eq!(t.dual_gamma, 0.0);
 }
 
-/// `parse_greeks_first_order_ticks` against the column subset the
+/// `GreeksFirstOrderTick`'s row decoder against the column subset the
 /// vendor publishes for `option_*_greeks_first_order` -- pinned to
 /// `items_option_snapshot_greeks_first_order` in the upstream OpenAPI.
 /// Asserts every column the parser fills decodes to the exact value
@@ -1311,7 +1311,7 @@ fn parse_greeks_first_order_ticks_decodes_first_order_subset() {
     assert_eq!(t.date, 20_240_614);
 }
 
-/// `parse_greeks_second_order_ticks` against the column subset the
+/// `GreeksSecondOrderTick`'s row decoder against the column subset the
 /// vendor publishes for `option_*_greeks_second_order` -- pinned to
 /// `items_option_snapshot_greeks_second_order` in the upstream
 /// OpenAPI. Second-order Greeks: gamma / vanna / charm / vomma /
@@ -1369,7 +1369,7 @@ fn parse_greeks_second_order_ticks_decodes_second_order_subset() {
     assert_eq!(t.date, 20_240_614);
 }
 
-/// `parse_greeks_third_order_ticks` against the column subset the
+/// `GreeksThirdOrderTick`'s row decoder against the column subset the
 /// vendor publishes for `option_*_greeks_third_order` -- pinned to
 /// `items_option_snapshot_greeks_third_order` in the upstream
 /// OpenAPI. Third-order Greeks: speed / zomma / color / ultima plus
@@ -2290,7 +2290,7 @@ fn parse_trade_ticks_smoke_with_in_range_integers() {
     assert_eq!(t.date, 20_240_301);
 }
 
-// `parse_calendar_days_v3` rejects `Number` cells on the `type`
+// The `CalendarDay` row decoder rejects `Number` cells on the `type`
 // column (Text only) and bounds-checks numeric `open`/`close`
 // against `0..=86_400_000`.
 

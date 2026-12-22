@@ -24,7 +24,7 @@ pub enum DecodeError {
         observed: &'static str,
     },
     /// A cell's wire type fell outside the accept-set its schema column
-    /// declares. The bulk column extractors (`decode::column`) raise this
+    /// declares. The row decoders raise this
     /// in place of [`DecodeError::TypeMismatch`]: the schema column name
     /// and the offending row index make a corrupt cell in a 100K-row
     /// frame locatable from the error alone.
