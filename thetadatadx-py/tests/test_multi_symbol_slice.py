@@ -27,8 +27,8 @@ thetadatadx = importlib.import_module("thetadatadx")
 # A two-row `stock_snapshot_quote` `ResponseData` (identity compression):
 #   row 0: root=AAPL, ms_of_day=34_200_000, bid=10_000, ask=10_100
 #   row 1: root=MSFT, ms_of_day=34_200_000, bid=20_000, ask=20_100
-# Generated from `thetadatadx::wire` proto types; `response_symbol` classifies
-# it PerRow(["AAPL", "MSFT"]).
+# Generated from `thetadatadx::wire` proto types; its root column varies per
+# row, so the decode carries it as a per-row symbol column.
 RESPONSE_HEX = (
     "0a670a04726f6f740a096d735f6f665f6461790a036269640a0361736b0a0464617465"
     "12200a060a044141504c0a0510c0b3a7100a0310904e0a0310f44e0a051093cad40912"
