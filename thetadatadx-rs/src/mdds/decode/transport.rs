@@ -197,6 +197,24 @@ pub fn decode_data_table_with_max(
     response: &mut proto::ResponseData,
     max_message_size: usize,
 ) -> Result<proto::DataTable, Error> {
+    let bytes = decompress_chunk(response, max_message_size)?;
+    let table: proto::DataTable = prost::Message::decode(bytes.as_slice())
+        .map_err(|e| Error::decode_protobuf(e.to_string()))?;
+    Ok(table)
+}
+
+/// Decompress one chunk of a response, honouring the channel's
+/// `max_message_size` ceiling: the first step of every chunk decode, typed
+/// or not.
+///
+/// # Errors
+///
+/// Returns [`Error::Decompress`] if decompression fails, including
+/// `original_size > max_message_size`.
+pub(crate) fn decompress_chunk(
+    response: &mut proto::ResponseData,
+    max_message_size: usize,
+) -> Result<Vec<u8>, Error> {
     #[cfg(feature = "__test-helpers")]
     if let Some(recorded) = RECORDED
         .lock()
@@ -205,10 +223,7 @@ pub fn decode_data_table_with_max(
     {
         recorded.push(response.clone());
     }
-    let bytes = decompress_response_with_max(response, max_message_size)?;
-    let table: proto::DataTable = prost::Message::decode(bytes.as_slice())
-        .map_err(|e| Error::decode_protobuf(e.to_string()))?;
-    Ok(table)
+    decompress_response_with_max(response, max_message_size)
 }
 
 /// Every chunk decoded in this process while a recording is open, as it

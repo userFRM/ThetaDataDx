@@ -26,7 +26,7 @@ use thetadatadx::{
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
 
-use capture_loader::{fixtures_dir, load_response_data as load_response};
+use capture_loader::{decode_capture, fixtures_dir, load_response_data as load_response};
 
 fn load_meta(endpoint: &str) -> toml::Value {
     let path = fixtures_dir().join(format!("{endpoint}.meta.toml"));
@@ -94,7 +94,7 @@ fn assert_f64_eq(field: &str, got: f64, expected: f64) {
 
 // ────────────────────────────────────────────────────────────────────────────
 // Per-endpoint tests. Each pins the captured header list, decodes
-// through the production `decode_data_table` -> per-tick parser path,
+// through the production decode path,
 // and asserts the nine trade-side columns are present AND the Greek
 // values match the captured row 1 verbatim.
 // ────────────────────────────────────────────────────────────────────────────
@@ -109,8 +109,11 @@ fn decode_trade_greeks_all_carries_trade_columns_and_every_greek() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksAllTick> =
-        decode::parse_trade_greeks_all_ticks(&table).expect("parse_trade_greeks_all_ticks");
+    let ticks: Vec<TradeGreeksAllTick> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<TradeGreeksAllTick>,
+    )
+    .expect("TradeGreeksAllTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");
@@ -194,9 +197,11 @@ fn decode_trade_greeks_first_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksFirstOrderTick> =
-        decode::parse_trade_greeks_first_order_ticks(&table)
-            .expect("parse_trade_greeks_first_order_ticks");
+    let ticks: Vec<TradeGreeksFirstOrderTick> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<TradeGreeksFirstOrderTick>,
+    )
+    .expect("TradeGreeksFirstOrderTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().expect("non-empty");
@@ -251,9 +256,11 @@ fn decode_trade_greeks_second_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksSecondOrderTick> =
-        decode::parse_trade_greeks_second_order_ticks(&table)
-            .expect("parse_trade_greeks_second_order_ticks");
+    let ticks: Vec<TradeGreeksSecondOrderTick> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<TradeGreeksSecondOrderTick>,
+    )
+    .expect("TradeGreeksSecondOrderTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().expect("non-empty");
@@ -298,9 +305,11 @@ fn decode_trade_greeks_third_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksThirdOrderTick> =
-        decode::parse_trade_greeks_third_order_ticks(&table)
-            .expect("parse_trade_greeks_third_order_ticks");
+    let ticks: Vec<TradeGreeksThirdOrderTick> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<TradeGreeksThirdOrderTick>,
+    )
+    .expect("TradeGreeksThirdOrderTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().expect("non-empty");
@@ -345,9 +354,11 @@ fn decode_trade_greeks_implied_volatility_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksImpliedVolatilityTick> =
-        decode::parse_trade_greeks_implied_volatility_ticks(&table)
-            .expect("parse_trade_greeks_implied_volatility_ticks");
+    let ticks: Vec<TradeGreeksImpliedVolatilityTick> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<TradeGreeksImpliedVolatilityTick>,
+    )
+    .expect("TradeGreeksImpliedVolatilityTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().expect("non-empty");

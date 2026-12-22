@@ -8,7 +8,6 @@
 //!
 //! Behaviour mirrors the JVM terminal.
 
-use crate::proto;
 use thiserror::Error as ThisError;
 
 /// Per-cell decode failure. Produced by the `row_*` helpers when a cell does
@@ -25,7 +24,7 @@ pub enum DecodeError {
         observed: &'static str,
     },
     /// A cell's wire type fell outside the accept-set its schema column
-    /// declares. The bulk column extractors (`decode::column`) raise this
+    /// declares. The row decoders raise this
     /// in place of [`DecodeError::TypeMismatch`]: the schema column name
     /// and the offending row index make a corrupt cell in a 100K-row
     /// frame locatable from the error alone.
@@ -35,7 +34,9 @@ pub enum DecodeError {
         header: &'static str,
         /// Resolved wire column index.
         column: usize,
-        /// Zero-based row index within the decoded `DataTable`.
+        /// Zero-based index of the row among those the call had decoded:
+        /// within the response for a buffered call, within its band for a
+        /// sharded one, and within the chunk for a streamed one.
         row: usize,
         /// Accept-set the schema declares for this column.
         expected: &'static str,
@@ -144,18 +145,4 @@ pub enum DecodeError {
         /// The wire `epoch_ms` value, captured verbatim.
         raw: u64,
     },
-}
-
-/// Name the `DataType` variant for error messages. `None` is treated as a
-/// missing `data_type` oneof (protobuf cell with no variant set).
-pub(crate) fn observed_name(dt: Option<&proto::data_value::DataType>) -> &'static str {
-    match dt {
-        Some(proto::data_value::DataType::Number(_)) => "Number",
-        Some(proto::data_value::DataType::Text(_)) => "Text",
-        Some(proto::data_value::DataType::Price(_)) => "Price",
-        Some(proto::data_value::DataType::Timestamp(_)) => "Timestamp",
-        Some(proto::data_value::DataType::NullValue(_)) => "NullValue",
-        Some(proto::data_value::DataType::Boolean(_)) => "Boolean",
-        None => "Unset",
-    }
 }

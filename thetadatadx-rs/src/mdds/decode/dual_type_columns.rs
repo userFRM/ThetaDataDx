@@ -7,94 +7,98 @@
 //! type, surfacing mismatches as [`DecodeError::TypeMismatch`] rather than
 //! coalescing silently.
 
-use crate::proto;
 use crate::tdbe::types::tick::{CalendarDay, OptionContract};
 
 use super::cell::{
     cell_type, row_contract_expiration, row_contract_right, row_date, row_price_f64, row_text,
 };
-use super::error::{DecodeError, observed_name};
+use super::error::DecodeError;
 use super::headers::find_header;
+use super::rows::DecodeRow;
+use super::wire::Cell;
 
-/// Hand-written parser for `OptionContract` that handles the v3 server's
+mod layout {
+    /// Wire positions of an `OptionContract` row's columns.
+    pub struct OptionContract {
+        pub(super) symbol: usize,
+        pub(super) expiration: Option<usize>,
+        pub(super) strike: Option<usize>,
+        pub(super) right: Option<usize>,
+    }
+
+    /// Wire positions of a `CalendarDay` row's columns.
+    pub struct CalendarDay {
+        pub(super) date: Option<usize>,
+        pub(super) status: usize,
+        pub(super) open: Option<usize>,
+        pub(super) close: Option<usize>,
+    }
+}
+
+/// Hand-written row decoder for `OptionContract` that handles the v3 server's
 /// text-formatted fields (expiration as ISO date, right as "PUT"/"CALL").
 ///
 /// The `expiration` and `right` columns legitimately arrive as either `Number`
-/// or `Text` depending on the upstream version, so the parser dispatches on
+/// or `Text` depending on the upstream version, so the decoder dispatches on
 /// the cell's own type rather than coalescing silently. Mismatched types
 /// propagate as [`DecodeError::TypeMismatch`].
-///
-/// # Errors
-///
-/// Returns [`DecodeError`] on type mismatch or missing cell.
-pub fn parse_option_contracts_v3(
-    table: &crate::proto::DataTable,
-) -> Result<Vec<OptionContract>, DecodeError> {
-    let h: Vec<&str> = table
-        .headers
-        .iter()
-        .map(std::string::String::as_str)
-        .collect();
+impl DecodeRow for OptionContract {
+    type Layout = layout::OptionContract;
 
-    // Same schema-drift guard as the generated parsers: "no contracts today"
-    // is legitimate, but a rows-present response missing the required `root`
-    // column is a silent data-loss trap. The wire column is still named
-    // `root` (or `symbol` via the v3 alias in `decode::HEADER_ALIASES`); the
-    // `symbol` binding here is the public-API field name documented in the
-    // v3 vendor migration guide.
-    let symbol_idx = match find_header(&h, "root") {
-        Some(i) => i,
-        None => {
-            if table.data_table.is_empty() {
-                return Ok(vec![]);
-            }
+    fn layout(h: &[&str], rows: usize) -> Result<Self::Layout, DecodeError> {
+        // Same schema-drift guard as the generated parsers: "no contracts
+        // today" is legitimate, but a rows-present response missing the
+        // required `root` column is a silent data-loss trap. The wire column
+        // is still named `root` (or `symbol` via the v3 alias in
+        // `decode::HEADER_ALIASES`); the `symbol` binding here is the
+        // public-API field name documented in the v3 vendor migration guide.
+        let Some(symbol) = find_header(h, "root") else {
             return Err(DecodeError::MissingRequiredHeader {
                 header: "root",
-                rows: table.data_table.len(),
+                rows,
                 available: h.join(","),
             });
-        }
-    };
-    let exp_idx = find_header(&h, "expiration");
-    let strike_idx = find_header(&h, "strike");
-    let right_idx = find_header(&h, "right");
-
-    table
-        .data_table
-        .iter()
-        .map(|row| {
-            let symbol = row_text(row, symbol_idx)?.unwrap_or_default();
-
-            // Expiration: `Number` carries YYYYMMDD directly; `Text`
-            // carries an ISO "YYYY-MM-DD". `NullValue` / absent column -> 0.
-            let expiration = match exp_idx {
-                Some(i) => row_contract_expiration(row, i)?.unwrap_or(0),
-                None => 0,
-            };
-
-            let strike = match strike_idx {
-                Some(i) => row_price_f64(row, i)?.unwrap_or(0.0),
-                None => 0.0,
-            };
-
-            // Right: both wire encodings decode to the logical
-            // character — `Number` carries the ASCII code (67 / 80),
-            // `Text` carries "PUT"/"CALL"/"P"/"C". Any other value
-            // surfaces as `UnknownEnumVariant`. `NullValue` / absent
-            // column -> '\0'.
-            let right = match right_idx {
-                Some(i) => row_contract_right(row, i)?.unwrap_or('\0'),
-                None => '\0',
-            };
-
-            Ok(OptionContract {
-                symbol,
-                expiration,
-                strike,
-                right,
-            })
+        };
+        Ok(layout::OptionContract {
+            symbol,
+            expiration: find_header(h, "expiration"),
+            strike: find_header(h, "strike"),
+            right: find_header(h, "right"),
         })
-        .collect()
+    }
+
+    fn decode_row(row: &[Cell<'_>], layout: &Self::Layout, _: usize) -> Result<Self, DecodeError> {
+        let symbol = row_text(row, layout.symbol)?.unwrap_or_default();
+
+        // Expiration: `Number` carries YYYYMMDD directly; `Text`
+        // carries an ISO "YYYY-MM-DD". `NullValue` / absent column -> 0.
+        let expiration = match layout.expiration {
+            Some(i) => row_contract_expiration(row, i)?.unwrap_or(0),
+            None => 0,
+        };
+
+        let strike = match layout.strike {
+            Some(i) => row_price_f64(row, i)?.unwrap_or(0.0),
+            None => 0.0,
+        };
+
+        // Right: both wire encodings decode to the logical
+        // character — `Number` carries the ASCII code (67 / 80),
+        // `Text` carries "PUT"/"CALL"/"P"/"C". Any other value
+        // surfaces as `UnknownEnumVariant`. `NullValue` / absent
+        // column -> '\0'.
+        let right = match layout.right {
+            Some(i) => row_contract_right(row, i)?.unwrap_or('\0'),
+            None => '\0',
+        };
+
+        Ok(OptionContract {
+            symbol,
+            expiration,
+            strike,
+            right,
+        })
+    }
 }
 
 /// Parse an ISO date string to a YYYYMMDD integer.
@@ -118,13 +122,10 @@ pub(crate) fn parse_iso_date(s: &str) -> Result<i32, DecodeError> {
         }
         return Err(DecodeError::InvalidDate { raw: s.to_string() });
     }
-    let parts: Vec<&str> = s.split('-').collect();
-    if parts.len() == 3
-        && let (Ok(y), Ok(m), Ok(d)) = (
-            parts[0].parse::<i32>(),
-            parts[1].parse::<u32>(),
-            parts[2].parse::<u32>(),
-        )
+    let mut parts = s.split('-');
+    if let (Some(y), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+        && let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>())
         && crate::tdbe::time::is_valid_gregorian_date(y, m, d)
     {
         return Ok(y * 10_000 + (m as i32) * 100 + (d as i32));
@@ -174,7 +175,7 @@ fn calendar_type_text(s: &str) -> Result<crate::tdbe::CalendarStatus, DecodeErro
     })
 }
 
-/// Hand-written parser for `CalendarDay` that handles the v3 server's
+/// Hand-written row decoder for `CalendarDay` that handles the v3 server's
 /// text-formatted fields.
 ///
 /// The v3 MDDS server sends calendar data with different column names and types
@@ -195,91 +196,64 @@ fn calendar_type_text(s: &str) -> Result<crate::tdbe::CalendarStatus, DecodeErro
 /// silent closed-day fill. Each column dispatches on the cell's own
 /// type rather than coalescing silently — mismatched types propagate as
 /// [`DecodeError::TypeMismatch`].
-///
-/// # Errors
-///
-/// Returns [`DecodeError`] on type mismatch, missing cell, or a
-/// rows-present response without the `type` column.
-pub fn parse_calendar_days_v3(
-    table: &crate::proto::DataTable,
-) -> Result<Vec<CalendarDay>, DecodeError> {
-    let h: Vec<&str> = table
-        .headers
-        .iter()
-        .map(std::string::String::as_str)
-        .collect();
+impl DecodeRow for CalendarDay {
+    type Layout = layout::CalendarDay;
 
-    let date_idx = h.iter().position(|&s| s == "date");
-    let Some(type_idx) = h.iter().position(|&s| s == "type") else {
-        if table.data_table.is_empty() {
-            return Ok(vec![]);
-        }
-        return Err(DecodeError::MissingRequiredHeader {
-            header: "type",
-            rows: table.data_table.len(),
-            available: h.join(","),
-        });
-    };
-    let open_idx = h.iter().position(|&s| s == "open");
-    let close_idx = h.iter().position(|&s| s == "close");
-
-    table
-        .data_table
-        .iter()
-        .map(|row| {
-            // date: Number carries YYYYMMDD (bounds-checked against i32
-            // then validated as a Gregorian date), Timestamp converts to
-            // ET date, Text "YYYY-MM-DD" parses to YYYYMMDD. `NullValue`
-            // / absent column -> 0.
-            let date = match date_idx {
-                Some(i) => row_date(row, i)?.unwrap_or(0),
-                None => 0,
-            };
-
-            // type: Text "open"/"full_close"/"early_close"/"weekend"
-            // (the documented v3 wire shape). The `type` column is the
-            // source of `status`, so a present-
-            // but-null cell on a rows-present response is malformed: a
-            // calendar row that carries no day type cannot be classified.
-            // Reject it as a typed decode error rather than coalescing to
-            // a conservative closed-day fill, matching the strict policy
-            // `row_calendar_status` applies on every other typed column.
-            let status = match cell_type(row, type_idx)? {
-                Some(proto::data_value::DataType::Text(s)) => calendar_type_text(s)?,
-                Some(proto::data_value::DataType::NullValue(_)) => {
-                    return Err(DecodeError::TypeMismatch {
-                        column: type_idx,
-                        expected: "Text",
-                        observed: "Null",
-                    });
-                }
-                None => {
-                    return Err(DecodeError::TypeMismatch {
-                        column: type_idx,
-                        expected: "Text",
-                        observed: "Unset",
-                    });
-                }
-                other => {
-                    return Err(DecodeError::TypeMismatch {
-                        column: type_idx,
-                        expected: "Text",
-                        observed: observed_name(other),
-                    });
-                }
-            };
-
-            let open_time = decode_calendar_time(row, open_idx)?;
-            let close_time = decode_calendar_time(row, close_idx)?;
-
-            Ok(CalendarDay {
-                date,
-                open_time,
-                close_time,
-                status,
-            })
+    fn layout(h: &[&str], rows: usize) -> Result<Self::Layout, DecodeError> {
+        let Some(status) = h.iter().position(|&s| s == "type") else {
+            return Err(DecodeError::MissingRequiredHeader {
+                header: "type",
+                rows,
+                available: h.join(","),
+            });
+        };
+        Ok(layout::CalendarDay {
+            date: h.iter().position(|&s| s == "date"),
+            status,
+            open: h.iter().position(|&s| s == "open"),
+            close: h.iter().position(|&s| s == "close"),
         })
-        .collect()
+    }
+
+    fn decode_row(row: &[Cell<'_>], layout: &Self::Layout, _: usize) -> Result<Self, DecodeError> {
+        // date: Number carries YYYYMMDD (bounds-checked against i32
+        // then validated as a Gregorian date), Timestamp converts to
+        // ET date, Text "YYYY-MM-DD" parses to YYYYMMDD. `NullValue`
+        // / absent column -> 0.
+        let date = match layout.date {
+            Some(i) => row_date(row, i)?.unwrap_or(0),
+            None => 0,
+        };
+
+        // type: Text "open"/"full_close"/"early_close"/"weekend"
+        // (the documented v3 wire shape). The `type` column is the
+        // source of `status`, so a present-
+        // but-null cell on a rows-present response is malformed: a
+        // calendar row that carries no day type cannot be classified.
+        // Reject it as a typed decode error rather than coalescing to
+        // a conservative closed-day fill, matching the strict policy
+        // `row_calendar_status` applies on every other typed column.
+        let status = match cell_type(row, layout.status)? {
+            Cell::Text(s) => calendar_type_text(s)?,
+            other => {
+                return Err(DecodeError::TypeMismatch {
+                    column: layout.status,
+                    expected: "Text",
+                    observed: match other {
+                        Cell::Null => "Null",
+                        other => other.observed_name(),
+                    },
+                });
+            }
+        };
+
+        Ok(CalendarDay {
+            date,
+            open_time: decode_calendar_time(row, layout.open)?,
+            close_time: decode_calendar_time(row, layout.close)?,
+            status,
+        })
+    }
 }
 
 /// Decode a calendar `open`/`close` column to ms-of-day.
@@ -295,33 +269,25 @@ pub fn parse_calendar_days_v3(
 /// exceeds `i32`, [`DecodeError::InvalidTime`] when the value is
 /// outside the ms-of-day window, and [`DecodeError::TypeMismatch`]
 /// for any other cell variant.
-fn decode_calendar_time(
-    row: &proto::DataValueList,
-    idx: Option<usize>,
-) -> Result<i32, DecodeError> {
+fn decode_calendar_time(row: &[Cell<'_>], idx: Option<usize>) -> Result<i32, DecodeError> {
     let Some(i) = idx else {
         return Ok(0);
     };
     match cell_type(row, i)? {
-        Some(proto::data_value::DataType::Text(s)) => parse_time_text(s),
-        Some(proto::data_value::DataType::Number(n)) => {
-            let n32 = i32::try_from(*n)
+        Cell::Text(s) => parse_time_text(s),
+        Cell::Number(n) => {
+            let n32 = i32::try_from(n)
                 .map_err(|_| DecodeError::NumericOverflow { raw: n.to_string() })?;
             if !(0..=86_400_000).contains(&n32) {
                 return Err(DecodeError::InvalidTime { raw: n.to_string() });
             }
             Ok(n32)
         }
-        Some(proto::data_value::DataType::NullValue(_)) => Ok(0),
-        None => Err(DecodeError::TypeMismatch {
-            column: i,
-            expected: "Text|Number",
-            observed: "Unset",
-        }),
+        Cell::Null => Ok(0),
         other => Err(DecodeError::TypeMismatch {
             column: i,
             expected: "Text|Number",
-            observed: observed_name(other),
+            observed: other.observed_name(),
         }),
     }
 }

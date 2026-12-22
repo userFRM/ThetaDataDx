@@ -2,8 +2,8 @@
 //!
 //! The sibling `test_eod_greeks_schema.rs` and
 //! `test_trade_greeks_schema.rs` suites prove that the per-tick
-//! *parsers* (`parse_greeks_eod_ticks`, `parse_trade_greeks_*_ticks`,
-//! `parse_index_price_at_time_ticks`) preserve every wire column when
+//! *decoders* (`GreeksEodTick`, the `TradeGreeks*Tick` types,
+//! `IndexPriceAtTimeTick`) preserve every wire column when
 //! fed a hand-built `DataTable`. They do NOT prove that the high-level
 //! `MarketDataClient::<endpoint>` dispatch method routes the response through
 //! that parser -- the `returns:` tick type of each entry in the endpoint
@@ -29,7 +29,7 @@
 //!
 //! Pinning routing AND parsing in one assertion: a future drift in the
 //! endpoint table that reverts `option_history_greeks_eod` back to
-//! `parse_greeks_all_ticks` (or any other wrong parser) would either
+//! `GreeksAllTick` (or any other wrong tick type) would either
 //! type-fail at compile time (wrong `Vec<Tick>` shape) or runtime-fail
 //! the column-population asserts here.
 

@@ -14,14 +14,18 @@
 //!
 //! 1. The 2-field struct shape (any future `ms_of_day` resurrection
 //!    breaks the construct-by-name in `Ok(InterestRateTick { date, rate })`
-//!    inside the generated `parse_interest_rate_ticks` parser).
+//!    inside the generated `InterestRateTick` row decoder).
 //! 2. The Text-ISO-date decode path through `row_date` (see
 //!    `thetadatadx-rs/src/mdds/decode/cell.rs::row_date` — Text arm
 //!    routes through `parse_iso_date`).
 //! 3. The percent-as-`f64` decode for the `rate` column.
 
-use thetadatadx::decode::parse_interest_rate_ticks;
+use thetadatadx::InterestRateTick;
 use thetadatadx::wire;
+
+#[path = "common/capture_loader.rs"]
+mod capture_loader;
+use capture_loader::decode_table;
 
 fn dv_text(s: &str) -> wire::DataValue {
     wire::DataValue {
@@ -90,7 +94,11 @@ fn wire_table() -> wire::DataTable {
 #[test]
 fn parse_interest_rate_ticks_decodes_iso_text_and_number_rate() {
     let table = wire_table();
-    let ticks = parse_interest_rate_ticks(&table).expect("decode succeeds");
+    let ticks = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<InterestRateTick>,
+    )
+    .expect("decode succeeds");
 
     assert_eq!(ticks.len(), WIRE_REFERENCE.len(), "row count round-trips");
 
@@ -121,7 +129,11 @@ fn parse_interest_rate_ticks_pins_reference_row() {
     // values here means any future schema drift fails this test before
     // it ships.
     let table = wire_table();
-    let ticks = parse_interest_rate_ticks(&table).expect("decode succeeds");
+    let ticks = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<InterestRateTick>,
+    )
+    .expect("decode succeeds");
     let head = ticks.first().expect("at least one row");
     assert_eq!(head.date, 20250428);
     assert!((head.rate - 4.36).abs() < 1e-6);
@@ -137,7 +149,11 @@ fn parse_interest_rate_ticks_accepts_number_rate() {
         headers: vec!["created".to_string(), "rate".to_string()],
         data_table: vec![row(vec![dv_text("2025-04-28"), dv_number(4)])],
     };
-    let ticks = parse_interest_rate_ticks(&table).expect("decode succeeds");
+    let ticks = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<InterestRateTick>,
+    )
+    .expect("decode succeeds");
     assert_eq!(ticks.len(), 1);
     assert_eq!(ticks[0].date, 20250428);
     assert!((ticks[0].rate - 4.0).abs() < 1e-6);
@@ -153,7 +169,11 @@ fn parse_interest_rate_ticks_empty_response_returns_empty_vec() {
         headers: vec!["created".to_string(), "rate".to_string()],
         data_table: vec![],
     };
-    let ticks = parse_interest_rate_ticks(&table).expect("decode succeeds");
+    let ticks = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<InterestRateTick>,
+    )
+    .expect("decode succeeds");
     assert!(ticks.is_empty());
 }
 
@@ -163,7 +183,11 @@ fn parse_interest_rate_ticks_missing_required_created_header_errors_when_rows_pr
         headers: vec!["rate".to_string()],
         data_table: vec![row(vec![dv_number(43_600)])],
     };
-    let err = parse_interest_rate_ticks(&table).expect_err("missing `created` header is an error");
+    let err = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<InterestRateTick>,
+    )
+    .expect_err("missing `created` header is an error");
     let msg = err.to_string();
     assert!(
         msg.contains("created"),

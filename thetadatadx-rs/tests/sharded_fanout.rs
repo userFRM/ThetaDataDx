@@ -287,7 +287,7 @@ fn frame<M: Message>(msg: &M) -> Bytes {
 }
 
 /// Build one `ResponseData` chunk carrying trade rows under the
-/// v3-canonical headers `parse_trade_ticks` reads.
+/// v3-canonical headers `TradeTick`'s row decoder reads.
 fn trade_chunk(rows: &[Row]) -> ResponseData {
     let number = |n: i64| DataValue {
         data_type: Some(data_value::DataType::Number(n)),

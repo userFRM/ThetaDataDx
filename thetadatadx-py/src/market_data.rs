@@ -753,53 +753,22 @@ thetadatadx::__endpoints! { py_market_data {} }
 // time so benchmarks can attribute CPU to the parts of the stack they
 // actually exercise.
 
-/// Merge a list of prost-encoded `proto::ResponseData` frames into the same
-/// single `DataTable` the live gRPC collector would produce.
-///
-/// Mirrors `MarketDataClient::collect_stream`: each chunk is prost-decoded, then
-/// the zstd payload is decompressed and the rows are concatenated. Headers
-/// are taken from the first chunk that carries them (matches collect_stream
-/// semantics).
-fn decode_chunks_into_table(chunks: &[&[u8]]) -> PyResult<thetadatadx::wire::DataTable> {
-    let mut headers: Vec<String> = Vec::new();
-    let mut rows: Vec<thetadatadx::wire::DataValueList> = Vec::new();
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let mut response = <thetadatadx::wire::ResponseData as prost::Message>::decode(*chunk)
-            .map_err(|e| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "decode_response_bytes: chunk {idx} is not a valid proto::ResponseData: {e}"
-                ))
-            })?;
-        // Offline test harness path: uses the default ceiling
-        // (`DEFAULT_MAX_MESSAGE_SIZE`) which is the earlier channel-side
-        // default. Test fixtures embed pre-captured `ResponseData`
-        // bytes that were already validated against the live channel's
-        // `max_message_size` at capture time. The ceiling exists to
-        // defend against a hostile peer, not against re-decoding
-        // captured frames.
-        let table = thetadatadx::decode::decode_data_table(&mut response).map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!(
-                "decode_response_bytes: chunk {idx} decode failed: {e}"
-            ))
-        })?;
-        if headers.is_empty() {
-            headers = table.headers;
-        } else if !table.headers.is_empty() && table.headers != headers {
-            // Same mid-stream invariant the live `collect_stream` enforces: a
-            // chunk that re-declares headers must match the first chunk's, else
-            // the concatenated rows would be projected against the wrong columns.
-            return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
-                "decode_response_bytes: chunk {idx} header drift: first [{first}] != chunk [{chunk}]",
-                first = headers.join(","),
-                chunk = table.headers.join(","),
-            )));
-        }
-        rows.extend(table.data_table);
-    }
-    Ok(thetadatadx::wire::DataTable {
-        headers,
-        data_table: rows,
-    })
+/// Read each recorded chunk as the `proto::ResponseData` the live stream
+/// hands out.
+fn response_chunks(chunks: &[Vec<u8>]) -> PyResult<Vec<thetadatadx::wire::ResponseData>> {
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(idx, chunk)| {
+            <thetadatadx::wire::ResponseData as prost::Message>::decode(chunk.as_slice()).map_err(
+                |e| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "decode_response_bytes: chunk {idx} is not a valid proto::ResponseData: {e}"
+                    ))
+                },
+            )
+        })
+        .collect()
 }
 
 /// Expands `decode_response_bytes` over every tick endpoint. A list endpoint
@@ -828,25 +797,10 @@ macro_rules! py_decode {
         #[pyfunction]
         #[pyo3(signature = (endpoint, chunks))]
         pub(crate) fn decode_response_bytes(py: Python<'_>, endpoint: &str, chunks: Vec<Vec<u8>>) -> PyResult<Py<PyAny>> {
-            let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
             match endpoint {
                 $(stringify!($name) => {
-                    let table = decode_chunks_into_table(&refs)?;
-                    let rows = thetadatadx::__parse_fn!($item)(&table).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
-                    let header_refs: Vec<&str> = table.headers.iter().map(String::as_str).collect();
-                    let columns = <tick::$item as thetadatadx::WireColumns>::present_columns(&header_refs);
-                    // Carry the response's `symbol` (root) as the leading column, as the
-                    // live collector does: a constant broadcast, a per-row column, or neither.
-                    let columns = if columns.contains("symbol") {
-                        columns
-                    } else {
-                        match thetadatadx::decode::response_symbol(&table) {
-                            thetadatadx::decode::ResponseSymbol::Constant(symbol) => columns.with_symbol(symbol),
-                            thetadatadx::decode::ResponseSymbol::PerRow(symbols) => columns.with_symbols(symbols),
-                            thetadatadx::decode::ResponseSymbol::Absent => columns,
-                        }
-                    };
-                    let ticks = thetadatadx::Ticks::new(rows, columns);
+                    let ticks = thetadatadx::decode::decode_response::<tick::$item>(response_chunks(&chunks)?)
+                        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("decode_response_bytes: {e}")))?;
                     Ok(thetadatadx::__paste!([<$item:snake s_to_pyclass_list>])(py, ticks)?.into_any())
                 })*
                 other => Err(PyValueError::new_err(format!(

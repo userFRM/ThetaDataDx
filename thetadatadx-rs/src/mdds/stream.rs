@@ -23,6 +23,9 @@ use crate::util::stream_ext::StreamNextExt;
 
 use crate::columns::{Ticks, WireColumns};
 use crate::decode;
+use crate::decode::headers::find_header;
+use crate::decode::rows::{DecodeRow, decode_chunk as decode_rows};
+use crate::decode::wire::WireTable;
 use crate::error::{Error, GrpcStatusKind};
 use crate::grpc::{Channel, ChannelError, ServerStreaming};
 use crate::proto;
@@ -60,9 +63,6 @@ pub(crate) type OpenStream<'c> = Pin<
     >,
 >;
 
-/// A tick type's response parser, as the tick table names it.
-pub(crate) type TickParser<T> = fn(&proto::DataTable) -> Result<Vec<T>, decode::DecodeError>;
-
 /// How long a flat-file download waits for the service's next message. A
 /// download that is making progress sends chunks far more often, so a longer
 /// silence means the server has stopped sending on a live connection, which
@@ -94,15 +94,19 @@ async fn within_idle<T>(idle: Option<Duration>, next: impl Future<Output = T>) -
 pub(crate) type ChunkCallback<'h, T> =
     dyn FnMut(Ticks<T>) -> Pin<Box<dyn Future<Output = ControlFlow<()>> + Send + 'h>> + Send + 'h;
 
-pub(crate) fn chunk_columns<T: crate::columns::WireColumns>(
-    table: &proto::DataTable,
+/// The columns one chunk's wire carried, and the root each row belongs to:
+/// `roots` holds the rows' text in column `root`, as [`decode_rows`] returns
+/// it.
+pub(crate) fn chunk_columns<T: WireColumns>(
+    headers: &[&str],
+    root: Option<usize>,
+    roots: &[Option<&str>],
 ) -> crate::columns::ColumnPresence {
-    let header_refs: Vec<&str> = table.headers.iter().map(String::as_str).collect();
-    let columns = T::present_columns(&header_refs);
-    if columns.contains("symbol") {
+    let columns = T::present_columns(headers);
+    if columns.contains("symbol") || root.is_none() {
         return columns;
     }
-    match super::decode::extract::response_symbol(table) {
+    match super::decode::extract::root_symbol(roots.iter().copied()) {
         super::decode::extract::ResponseSymbol::Constant(symbol) => columns.with_symbol(symbol),
         super::decode::extract::ResponseSymbol::PerRow(symbols) => columns.with_symbols(symbols),
         super::decode::extract::ResponseSymbol::Absent => columns,
@@ -474,10 +478,9 @@ impl MarketDataClient {
         endpoint: &'static str,
         deadline: Option<std::time::Duration>,
         query: Result<Box<dyn EndpointQuery>, Error>,
-        parse: TickParser<T>,
     ) -> Result<Ticks<T>, Error>
     where
-        T: WireColumns + ChainSortKey + Clone + Send + 'static,
+        T: DecodeRow + WireColumns + ChainSortKey + Clone + Send + 'static,
     {
         let (deadline, idle) =
             request_limits(deadline, self.config().market_data.request_timeout_secs);
@@ -536,7 +539,7 @@ impl MarketDataClient {
                                             // a mid-collect transient starts
                                             // empty and the replay cannot
                                             // duplicate rows.
-                                            collect_stream_typed(stream, parse, band_produced, idle)
+                                            collect_stream_typed(stream, Some(band_produced), idle)
                                                 .await
                                         },
                                     )
@@ -567,9 +570,10 @@ impl MarketDataClient {
                     ticks
                 }
                 None => {
-                    // The permit releases as soon as the stream is drained,
-                    // before the response is parsed.
-                    let table = {
+                    // Each chunk decodes as it lands, so the response never
+                    // exists as a whole table. Strict decode: a type
+                    // mismatch in any cell fails the call.
+                    let band = {
                         let _permit = self.acquire_request_permit().await?;
                         let query = &*query;
                         run_unary_retry_loop(
@@ -584,19 +588,17 @@ impl MarketDataClient {
                                 )
                                 .await?
                                 .map_err(Error::from)?;
-                                self.collect_stream(stream, idle).await
+                                collect_stream_typed(stream, None, idle).await
                             },
                         )
                         .await?
                     };
                     metrics::histogram!("thetadatadx.grpc.latency_ms", "endpoint" => endpoint)
                         .record(started.elapsed().as_secs_f64() * 1_000.0);
-                    // Strict decode: a type mismatch in any cell fails the call.
-                    let rows = parse(&table)?;
                     // The columns this response's wire carried and the root
                     // each row belongs to, so the frame projects to the
                     // terminal's exact column set.
-                    Ticks::new(rows, chunk_columns::<T>(&table))
+                    super::shard::band_ticks(band)
                 }
             };
             // The wrong-API-for-this-workload signal, once per request, after
@@ -633,11 +635,10 @@ impl MarketDataClient {
         endpoint: &'static str,
         deadline: Option<std::time::Duration>,
         query: Result<Box<dyn EndpointQuery>, Error>,
-        parse: TickParser<T>,
         callback: &mut ChunkCallback<'_, T>,
     ) -> Result<(), Error>
     where
-        T: WireColumns + Send,
+        T: DecodeRow + WireColumns + Send,
     {
         let (deadline, idle) =
             request_limits(deadline, self.config().market_data.request_timeout_secs);
@@ -678,8 +679,8 @@ impl MarketDataClient {
                                         &delivered,
                                         |snap| {
                                             self.deliver_ticks(
-                                                &*query, snap.uuid, idle, parse, callback,
-                                                &delivered, stopped,
+                                                &*query, snap.uuid, idle, callback, &delivered,
+                                                stopped,
                                             )
                                         },
                                     )
@@ -710,7 +711,7 @@ impl MarketDataClient {
                         &delivered,
                         |snap| {
                             self.deliver_ticks(
-                                &*query, snap.uuid, idle, parse, callback, &delivered, stopped,
+                                &*query, snap.uuid, idle, callback, &delivered, stopped,
                             )
                         },
                     )
@@ -747,13 +748,12 @@ impl MarketDataClient {
         query: &dyn EndpointQuery,
         uuid: String,
         idle: Option<Duration>,
-        parse: TickParser<T>,
         callback: &tokio::sync::Mutex<&mut ChunkCallback<'_, T>>,
         delivered: &AtomicBool,
         stopped: &AtomicBool,
     ) -> Result<(), Error>
     where
-        T: WireColumns + Send,
+        T: DecodeRow + WireColumns + Send,
     {
         // The callback ended the call: a band still waiting to start opens
         // no request.
@@ -761,71 +761,47 @@ impl MarketDataClient {
             return Ok(());
         }
         let lease = self.channel();
-        let stream = within_idle(idle, query.open(&lease, self.build_query_info(uuid)))
+        let mut stream = within_idle(idle, query.open(&lease, self.build_query_info(uuid)))
             .await?
             .map_err(Error::from)?;
-        let mut decode_error: Option<Error> = None;
+        let max_message_size = stream.max_message_size();
+        let mut schema = ChunkSchema::default();
         // Marks the callback's await as this client's delivery scope, so a
         // same-client request awaited inside the handler fails fast instead
         // of waiting on permits this pull holds (see
         // `acquire_request_permit`).
         let sem_addr = std::sync::Arc::as_ptr(&self.request_semaphore) as usize;
-        let drain_result = self
-            .for_each_chunk_async_control(stream, idle, |headers, rows| {
-                let mut stop_stream = decode_error.is_some();
-                let ticks = if stop_stream {
-                    None
-                } else {
-                    let chunk_table = proto::DataTable {
-                        headers,
-                        data_table: rows,
-                    };
-                    match parse(&chunk_table) {
-                        Ok(rows) => {
-                            let columns = chunk_columns::<T>(&chunk_table);
-                            Some(Ticks::new(rows, columns))
-                        }
-                        Err(e) => {
-                            decode_error = Some(e.into());
-                            stop_stream = true;
-                            None
-                        }
-                    }
-                };
-                async move {
-                    if let Some(ticks) = ticks {
-                        // Only a chunk with rows marks the stream delivered:
-                        // an empty chunk hands the callback nothing a replay
-                        // could duplicate.
-                        let delivered_nonempty = !ticks.is_empty();
-                        let mut callback = callback.lock().await;
-                        if stopped.load(Ordering::Relaxed) {
-                            return ControlFlow::Break(());
-                        }
-                        let callback_fut = (*callback)(ticks);
-                        if delivered_nonempty {
-                            delivered.store(true, Ordering::Relaxed);
-                        }
-                        if super::client::in_delivery_scope(sem_addr, callback_fut)
-                            .await
-                            .is_break()
-                        {
-                            stopped.store(true, Ordering::Relaxed);
-                            return ControlFlow::Break(());
-                        }
-                    }
-                    if stop_stream {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                }
-            })
-            .await;
-        drain_result.and_then(|()| match decode_error {
-            Some(e) => Err(e),
-            None => Ok(()),
-        })
+        while let Some(response) = within_idle(idle, stream.next()).await? {
+            let mut response = response?;
+            let ticks = {
+                let bytes = decode::transport::decompress_chunk(&mut response, max_message_size)?;
+                let table = WireTable::parse(&bytes)?;
+                let headers = schema.headers(&table)?;
+                let root = find_header(&headers, "root");
+                let mut rows = Vec::new();
+                let roots = decode_rows::<T>(&table, &headers, root, &mut rows)?;
+                Ticks::new(rows, chunk_columns::<T>(&headers, root, &roots))
+            };
+            // Only a chunk with rows marks the stream delivered: an empty
+            // chunk hands the callback nothing a replay could duplicate.
+            let delivered_nonempty = !ticks.is_empty();
+            let mut callback = callback.lock().await;
+            if stopped.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let callback_fut = (*callback)(ticks);
+            if delivered_nonempty {
+                delivered.store(true, Ordering::Relaxed);
+            }
+            if super::client::in_delivery_scope(sem_addr, callback_fut)
+                .await
+                .is_break()
+            {
+                stopped.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     /// Send one generated endpoint's query and hand each chunk's column
@@ -956,150 +932,170 @@ pub(crate) async fn collect_stream_table(
     })
 }
 
-/// Typed twin of [`collect_stream_table`] for the buffered bulk-fetch
-/// shard path: drain one band's response stream, running the endpoint's
-/// `parser` on each chunk while the chunk is decode-hot, and accumulate
-/// the typed rows — the band never materializes its proto table, so a
-/// multi-million-row band costs one chunk of proto cells at a time
-/// plus its typed rows.
+/// Typed twin of [`collect_stream_table`], behind every buffered typed
+/// request: drain one response stream, decoding each chunk in place as it
+/// lands, and accumulate the typed rows. Neither the response nor a chunk
+/// is ever built as a proto table, so a multi-million-row pull costs one
+/// chunk's bytes at a time plus its typed rows.
 ///
-/// Chunk semantics are exactly [`collect_stream_table`]'s: first-chunk
-/// header capture, mid-stream header-drift rejection, first-chunk-header
-/// backfill for the parser (the contract the streaming delivery paths
-/// apply per chunk), `original_size`-capped pre-allocation, and "empty
-/// stream is a valid empty band". On top of those it folds the band's
-/// `root` (symbol) column chunk-by-chunk
-/// ([`super::shard::RootColumn`]), so the merged frame's presence /
-/// symbol come out identical to the single-stream path's whole-table
-/// `response_symbol` pass without a second pass over the rows.
+/// Chunk semantics are [`collect_stream_table`]'s: first-chunk header
+/// capture, mid-stream header-drift rejection, first-chunk-header backfill
+/// for a chunk that carries none, and "empty stream is a valid empty band".
+/// A chunk's rows decode under the headers known when it lands, so rows
+/// that arrive before any chunk carried headers fail as a missing header
+/// rather than taking a later chunk's, as the sharded and streamed paths
+/// always did. On top of those it folds the `root` (symbol) column
+/// chunk by chunk ([`super::shard::RootColumn`]), so the frame's presence
+/// and symbol come out identical to a whole-table `root_symbol` pass
+/// without a second pass over the rows.
 ///
-/// Runs inside a shard's `run_unary_retry_loop` attempt closure; all
-/// accumulation state is local to one call, so a replayed attempt
-/// starts from an empty band. `produced` is the band's cross-attempt
-/// row flag (the buffered twin of the streaming `delivered` guard),
-/// set as soon as any chunk parses to rows: on an error the
-/// attempt-local rows are discarded, and the flag is what lets
-/// `join_shards` refuse to fold a rows-then-`NotFound` band to empty.
+/// Runs inside one `run_unary_retry_loop` attempt; all accumulation state
+/// is local to the call, so a replayed attempt starts empty. `produced`,
+/// a shard band's cross-attempt row flag (the buffered twin of the
+/// streaming `delivered` guard), is set as soon as any chunk decodes to
+/// rows: on an error the attempt-local rows are discarded, and the flag
+/// is what lets `join_shards` refuse to fold a rows-then-`NotFound` band
+/// to empty.
 ///
 /// # Errors
 ///
-/// Same conditions as [`collect_stream_table`], plus the first `parser`
-/// failure (typed decode error), which is terminal for the attempt.
-pub(crate) async fn collect_stream_typed<T, E, P>(
+/// Same conditions as [`collect_stream_table`], plus the first typed
+/// decode error, which is terminal for the attempt.
+pub(crate) async fn collect_stream_typed<T: DecodeRow>(
     mut stream: ServerStreaming<proto::ResponseData>,
-    parser: P,
-    produced: &std::sync::atomic::AtomicBool,
+    produced: Option<&AtomicBool>,
     idle: Option<Duration>,
-) -> Result<super::shard::TypedBand<T>, Error>
-where
-    P: Fn(&proto::DataTable) -> Result<Vec<T>, E>,
-    E: Into<Error>,
-{
+) -> Result<super::shard::TypedBand<T>, Error> {
     let mut collect = TypedCollect::default();
     let max_message_size = stream.max_message_size();
     while let Some(response) = within_idle(idle, stream.next()).await? {
-        let response = response?;
-        // Same first-chunk row-count hint as `collect_stream_table`
-        // (~64 B per wire row), capped at the channel ceiling; the typed
-        // vector holds one element per wire row.
-        if collect.rows.is_empty() && response.original_size > 0 {
-            let hint = usize::try_from(response.original_size).unwrap_or(0);
-            collect.rows.reserve(hint.min(max_message_size) / 64);
-        }
-        let table = decode_chunk(response, max_message_size)?;
-        collect.fold_chunk(table, &parser)?;
-        if !collect.rows.is_empty() {
-            produced.store(true, std::sync::atomic::Ordering::Relaxed);
+        collect.fold_response(response?, max_message_size)?;
+        if let Some(produced) = produced
+            && !collect.rows.is_empty()
+        {
+            produced.store(true, Ordering::Relaxed);
         }
     }
     Ok(collect.into_band())
 }
 
-/// Accumulator behind [`collect_stream_typed`]: one shard band's typed
-/// rows, response schema, and root-column fold.
+/// Decode a recorded response's chunks into the rows and columns a buffered
+/// request returns for them, exactly as the request decodes them: the
+/// request path without its transport, for the bindings' and benchmarks'
+/// offline decode.
 ///
-/// The per-chunk step lives on this struct rather than inline in the
-/// drain loop so the chunk contract — header capture / drift rejection,
-/// parse-under-band-schema, root constancy fold, row append — is
-/// unit-testable with synthetic chunks (`ServerStreaming` has no
-/// in-memory constructor; see `streaming_decode_contract`).
-struct TypedCollect<T> {
+/// # Errors
+///
+/// Same conditions as a buffered request's decode, under the crate's default
+/// per-chunk ceiling.
+#[cfg(feature = "__internal")]
+pub fn decode_response<T: DecodeRow + WireColumns>(
+    chunks: Vec<proto::ResponseData>,
+) -> Result<Ticks<T>, Error> {
+    let mut collect = TypedCollect::default();
+    for chunk in chunks {
+        collect.fold_response(chunk, decode::transport::DEFAULT_MAX_MESSAGE_SIZE)?;
+    }
+    Ok(super::shard::band_ticks(collect.into_band()))
+}
+
+/// A response's schema across its chunks: the first chunk's headers, which
+/// every later chunk must repeat or leave out.
+#[derive(Default)]
+struct ChunkSchema {
     headers: Vec<String>,
-    /// Resolved once from the band schema (alias-aware, like
-    /// `response_symbol`); `None` until headers arrive or when the
-    /// schema has no root column.
-    root_idx: Option<usize>,
-    root: super::shard::RootColumn,
-    rows: Vec<T>,
     chunk_index: usize,
 }
 
-impl<T> Default for TypedCollect<T> {
-    fn default() -> Self {
-        Self {
-            headers: Vec::new(),
-            root_idx: None,
-            root: super::shard::RootColumn::default(),
-            rows: Vec::new(),
-            chunk_index: 0,
-        }
-    }
-}
-
-impl<T> TypedCollect<T> {
-    /// Fold one decoded chunk: enforce the first-chunk header contract,
-    /// parse the chunk under the band schema, fold its root cells while
-    /// they are cache-hot, and append the typed rows.
-    fn fold_chunk<P, E>(&mut self, mut table: proto::DataTable, parser: &P) -> Result<(), Error>
-    where
-        P: Fn(&proto::DataTable) -> Result<Vec<T>, E>,
-        E: Into<Error>,
-    {
+impl ChunkSchema {
+    /// The headers the next chunk, `table`, decodes under: its own, kept as
+    /// the schema when they are the first, or the schema when it carries
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// [`decode::DecodeError::ChunkHeaderDrift`] when the chunk carries
+    /// headers other than the schema's, so its rows are never read under the
+    /// wrong names; a protobuf error instead when that chunk also holds a
+    /// malformed row.
+    fn headers(&mut self, table: &WireTable<'_>) -> Result<Vec<&str>, Error> {
+        let chunk_index = self.chunk_index;
+        self.chunk_index += 1;
         if self.headers.is_empty() {
-            self.headers = std::mem::take(&mut table.headers);
-            if !self.headers.is_empty() {
-                let refs: Vec<&str> = self.headers.iter().map(String::as_str).collect();
-                self.root_idx = super::decode::headers::find_header(&refs, "root");
+            self.headers = table.headers.iter().map(|h| (*h).to_owned()).collect();
+        } else if !table.headers.is_empty()
+            && !table
+                .headers
+                .iter()
+                .copied()
+                .eq(self.headers.iter().map(String::as_str))
+        {
+            // A malformed row fails the chunk as protobuf first, as when the
+            // chunk was decoded whole before its headers were compared.
+            if let Some(err) = table.malformed_row(0) {
+                return Err(err);
             }
-        } else if !table.headers.is_empty() && table.headers != self.headers {
-            // Mid-stream schema drift: same rejection as
-            // `collect_stream_table`, so downstream decoders never read
-            // columns under the wrong names.
             return Err(decode::DecodeError::ChunkHeaderDrift {
-                chunk_index: self.chunk_index,
+                chunk_index,
                 first: self.headers.join(","),
                 chunk: table.headers.join(","),
             }
             .into());
         }
-        self.chunk_index += 1;
-        // Parse under the band schema (first-chunk headers backfilled
-        // onto headers-only chunks). The headers move in and back out —
-        // no per-chunk clone.
-        let chunk = proto::DataTable {
-            headers: std::mem::take(&mut self.headers),
-            data_table: table.data_table,
-        };
-        let parsed = parser(&chunk).map_err(Into::into)?;
-        if let Some(idx) = self.root_idx
-            && !chunk.data_table.is_empty()
-        {
-            self.root.observe_chunk(
-                self.rows.len(),
-                chunk
-                    .data_table
-                    .iter()
-                    .map(|row| super::decode::extract::root_cell_text(row, idx)),
-            );
+        Ok(self.headers.iter().map(String::as_str).collect())
+    }
+}
+
+/// Accumulator behind [`collect_stream_typed`]: one response's typed rows,
+/// schema, and root-column fold.
+///
+/// The per-chunk step lives on this struct rather than inline in the
+/// drain loop so the chunk contract — header capture / drift rejection,
+/// decode under the response schema, root constancy fold, row append — is
+/// unit-testable with synthetic chunks (`ServerStreaming` has no
+/// in-memory constructor; see `streaming_decode_contract`).
+struct TypedCollect<T> {
+    schema: ChunkSchema,
+    root: super::shard::RootColumn,
+    rows: Vec<T>,
+}
+
+impl<T> Default for TypedCollect<T> {
+    fn default() -> Self {
+        Self {
+            schema: ChunkSchema::default(),
+            root: super::shard::RootColumn::default(),
+            rows: Vec::new(),
         }
-        self.headers = chunk.headers;
-        self.rows.extend(parsed);
+    }
+}
+
+impl<T: DecodeRow> TypedCollect<T> {
+    /// Decompress one chunk as it arrived and fold it.
+    fn fold_response(
+        &mut self,
+        mut response: proto::ResponseData,
+        max_message_size: usize,
+    ) -> Result<(), Error> {
+        let bytes = decode::transport::decompress_chunk(&mut response, max_message_size)?;
+        self.fold_chunk(&WireTable::parse(&bytes)?)
+    }
+
+    /// Fold one chunk: enforce the first-chunk header contract, decode its
+    /// rows onto the response's under the response schema, and fold their
+    /// root cells.
+    fn fold_chunk(&mut self, table: &WireTable<'_>) -> Result<(), Error> {
+        let headers = self.schema.headers(table)?;
+        let root = find_header(&headers, "root");
+        let rows_before = self.rows.len();
+        let roots = decode_rows(table, &headers, root, &mut self.rows)?;
+        self.root.observe_chunk(rows_before, roots.iter().copied());
         Ok(())
     }
 
     fn into_band(self) -> super::shard::TypedBand<T> {
         super::shard::TypedBand {
-            headers: self.headers,
+            headers: self.schema.headers,
             rows: self.rows,
             root: self.root,
         }
@@ -1322,7 +1318,12 @@ mod streaming_decode_contract {
                 ],
             }],
         };
-        let columns = chunk_columns::<crate::TradeTick>(&table);
+        let bytes = prost::Message::encode_to_vec(&table);
+        let table = WireTable::parse(&bytes).expect("chunk reads");
+        let root = find_header(&table.headers, "root");
+        let mut rows = Vec::<crate::TradeTick>::new();
+        let roots = decode_rows(&table, &table.headers, root, &mut rows).expect("rows decode");
+        let columns = chunk_columns::<crate::TradeTick>(&table.headers, root, &roots);
         assert!(columns.contains("ms_of_day"));
         assert!(columns.contains("sequence"));
         assert!(columns.contains("price"));
@@ -1375,11 +1376,14 @@ mod streaming_decode_contract {
         assert_eq!(order, vec![2, 1, 3]);
     }
 
-    /// Bare `DataTable` chunk for driving `TypedCollect::fold_chunk`
-    /// directly (the buffered shard collector's per-chunk step; the
-    /// stream driver above it only decodes and hands chunks over).
-    fn typed_chunk(headers: &[&str], rows: &[(&str, i64)]) -> proto::DataTable {
-        proto::DataTable {
+    /// Fold one built chunk into `collect` as a request folds it: from the
+    /// chunk's encoded bytes.
+    fn fold<T: DecodeRow>(
+        collect: &mut TypedCollect<T>,
+        headers: &[&str],
+        rows: &[(&str, i64)],
+    ) -> Result<(), Error> {
+        let table = proto::DataTable {
             headers: headers.iter().map(|s| (*s).to_string()).collect(),
             data_table: rows
                 .iter()
@@ -1394,45 +1398,54 @@ mod streaming_decode_contract {
                     ],
                 })
                 .collect(),
+        };
+        let bytes = prost::Message::encode_to_vec(&table);
+        collect.fold_chunk(&WireTable::parse(&bytes)?)
+    }
+
+    /// Test row: each wire row's `count` cell, whatever the headers.
+    #[derive(Debug, PartialEq)]
+    struct Count(i64);
+
+    impl DecodeRow for Count {
+        type Layout = ();
+
+        fn layout(_: &[&str], _: usize) -> Result<(), decode::DecodeError> {
+            Ok(())
+        }
+
+        fn decode_row(
+            cells: &[decode::wire::Cell<'_>],
+            (): &(),
+            _: usize,
+        ) -> Result<Self, decode::DecodeError> {
+            Ok(Self(match cells.get(1) {
+                Some(decode::wire::Cell::Number(n)) => *n,
+                _ => -1,
+            }))
         }
     }
 
-    /// Test parser: one typed row per wire row, carrying the `count`
-    /// cell. Length-preserving like every generated tick parser.
-    fn parse_counts(table: &proto::DataTable) -> Result<Vec<i64>, decode::DecodeError> {
-        Ok(table
-            .data_table
-            .iter()
-            .map(
-                |row| match row.values.get(1).and_then(|v| v.data_type.as_ref()) {
-                    Some(proto::data_value::DataType::Number(n)) => *n,
-                    _ => -1,
-                },
-            )
-            .collect())
-    }
-
     #[test]
-    fn typed_collect_parses_per_chunk_and_folds_root_constancy() {
-        // The buffered shard collector must decode chunk-at-a-time (rows
-        // parsed and appended per chunk, never a whole-band proto table)
-        // and fold the root column's constancy the way the streaming
-        // path's `chunk_columns` reads it per chunk.
-        let mut collect = TypedCollect::default();
-        collect
-            .fold_chunk(
-                typed_chunk(&["symbol", "count"], &[("SPY", 1), ("SPY", 2)]),
-                &parse_counts,
-            )
-            .expect("first chunk folds");
-        // A chunk that carries no headers parses under the preserved
+    fn typed_collect_decodes_per_chunk_and_folds_root_constancy() {
+        // The buffered collector must decode chunk at a time (rows decoded
+        // and appended per chunk, never a whole-response proto table) and
+        // fold the root column's constancy the way the streaming path's
+        // `chunk_columns` reads it per chunk.
+        let mut collect = TypedCollect::<Count>::default();
+        fold(
+            &mut collect,
+            &["symbol", "count"],
+            &[("SPY", 1), ("SPY", 2)],
+        )
+        .expect("first chunk folds");
+        // A chunk that carries no headers decodes under the preserved
         // first-chunk schema — the same backfill the streaming delivery
         // paths apply per chunk.
-        collect
-            .fold_chunk(typed_chunk(&[], &[("SPY", 3)]), &parse_counts)
+        fold(&mut collect, &[], &[("SPY", 3)])
             .expect("headerless chunk folds under the saved schema");
         let band = collect.into_band();
-        assert_eq!(band.rows, vec![1, 2, 3]);
+        assert_eq!(band.rows, vec![Count(1), Count(2), Count(3)]);
         assert_eq!(band.headers, vec!["symbol", "count"]);
         // The wire root column ("symbol" resolves via the shared header
         // alias) was constant: one broadcast value, no per-row
@@ -1445,23 +1458,18 @@ mod streaming_decode_contract {
 
     #[test]
     fn typed_collect_materializes_per_row_root_on_divergence() {
-        let mut collect = TypedCollect::default();
-        collect
-            .fold_chunk(
-                typed_chunk(&["symbol", "count"], &[("SPY", 1), ("SPY", 2)]),
-                &parse_counts,
-            )
-            .expect("first chunk folds");
-        collect
-            .fold_chunk(
-                typed_chunk(&["symbol", "count"], &[("QQQ", 3)]),
-                &parse_counts,
-            )
-            .expect("divergent chunk folds");
+        let mut collect = TypedCollect::<Count>::default();
+        fold(
+            &mut collect,
+            &["symbol", "count"],
+            &[("SPY", 1), ("SPY", 2)],
+        )
+        .expect("first chunk folds");
+        fold(&mut collect, &["symbol", "count"], &[("QQQ", 3)]).expect("divergent chunk folds");
         let band = collect.into_band();
         // The uniform prefix expanded, so per-row values stay aligned
         // with the typed rows — exactly what the whole-table
-        // `response_symbol` pass would have produced.
+        // `root_symbol` pass would have produced.
         assert_eq!(
             band.root,
             crate::mdds::shard::RootColumn::PerRow(vec![
@@ -1474,10 +1482,8 @@ mod streaming_decode_contract {
 
     #[test]
     fn typed_collect_without_root_header_stays_unobserved() {
-        let mut collect = TypedCollect::default();
-        collect
-            .fold_chunk(typed_chunk(&["ms", "count"], &[("x", 1)]), &parse_counts)
-            .expect("chunk folds");
+        let mut collect = TypedCollect::<Count>::default();
+        fold(&mut collect, &["ms", "count"], &[("x", 1)]).expect("chunk folds");
         assert_eq!(
             collect.into_band().root,
             crate::mdds::shard::RootColumn::Unobserved
@@ -1488,16 +1494,10 @@ mod streaming_decode_contract {
     fn typed_collect_rejects_mid_stream_header_drift() {
         // Same rejection as `collect_stream_table` / the streaming
         // paths: a later chunk whose non-empty headers disagree with the
-        // band schema fails before its rows are parsed.
-        let mut collect = TypedCollect::default();
-        collect
-            .fold_chunk(
-                typed_chunk(&["symbol", "count"], &[("SPY", 1)]),
-                &parse_counts,
-            )
-            .expect("first chunk folds");
-        let err = collect
-            .fold_chunk(typed_chunk(&["ticker", "n"], &[("SPY", 2)]), &parse_counts)
+        // response schema fails before its rows are decoded.
+        let mut collect = TypedCollect::<Count>::default();
+        fold(&mut collect, &["symbol", "count"], &[("SPY", 1)]).expect("first chunk folds");
+        let err = fold(&mut collect, &["ticker", "n"], &[("SPY", 2)])
             .expect_err("drifting headers must be rejected");
         let Error::Decode {
             source: Some(src), ..
@@ -1512,24 +1512,48 @@ mod streaming_decode_contract {
             ),
             "drift source must be ChunkHeaderDrift at chunk_index 1, got {src:?}"
         );
+
+        // A drifting chunk that also holds a malformed row fails as
+        // protobuf, as it did when the chunk was decoded whole before its
+        // headers were compared.
+        let mut bytes = prost::Message::encode_to_vec(&proto::DataTable {
+            headers: vec!["ticker".into(), "n".into()],
+            data_table: vec![],
+        });
+        // A row whose one cell claims five bytes the row does not hold.
+        bytes.extend_from_slice(&[0x12, 0x02, 0x0a, 0x05]);
+        let err = collect
+            .fold_chunk(&WireTable::parse(&bytes).expect("the top level reads"))
+            .expect_err("a malformed row must fail the chunk");
+        assert!(
+            matches!(
+                err,
+                Error::Decode {
+                    kind: crate::error::DecodeErrorKind::Protobuf(_),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
-    fn typed_collect_surfaces_the_first_parser_failure() {
-        let failing = |_: &proto::DataTable| -> Result<Vec<i64>, decode::DecodeError> {
-            Err(decode::DecodeError::MissingRequiredHeader {
-                header: "count",
-                rows: 1,
-                available: "symbol".to_string(),
-            })
+    fn typed_collect_surfaces_the_first_decode_failure() {
+        let mut collect = TypedCollect::<crate::TradeTick>::default();
+        let err = fold(&mut collect, &["symbol", "count"], &[("SPY", 1)])
+            .expect_err("a missing required column is terminal for the chunk");
+        let Error::Decode {
+            source: Some(src), ..
+        } = &err
+        else {
+            panic!("expected a decode-class error, got {err:?}");
         };
-        let mut collect = TypedCollect::default();
-        let err = collect
-            .fold_chunk(typed_chunk(&["symbol", "count"], &[("SPY", 1)]), &failing)
-            .expect_err("parser failure is terminal for the chunk");
         assert!(
-            matches!(err, Error::Decode { .. }),
-            "expected a decode-class error, got {err:?}"
+            matches!(
+                src.downcast_ref::<decode::DecodeError>(),
+                Some(decode::DecodeError::MissingRequiredHeader { .. })
+            ),
+            "got {src:?}"
         );
     }
 
@@ -1537,10 +1561,9 @@ mod streaming_decode_contract {
     fn max_message_size_ceiling_enforced_per_chunk() {
         // A hostile peer that sets `original_size = i32::MAX` on a
         // single chunk inside a streaming response cannot bypass the
-        // ceiling — the per-chunk decode rejects it BEFORE allocation.
-        // The `max_message_size` clamp applies on every chunk the
-        // streaming primitive routes through, not just on the buffered
-        // `collect_stream` path.
+        // ceiling: the per-chunk decompression rejects it before
+        // allocating. Every path, typed or table, decompresses each chunk
+        // through `decompress_chunk`, where the clamp lives.
         let hostile = proto::ResponseData {
             compression_description: Some(proto::CompressionDescription {
                 algo: proto::CompressionAlgo::Zstd as i32,

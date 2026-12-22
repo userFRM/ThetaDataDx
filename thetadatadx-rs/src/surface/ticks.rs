@@ -767,13 +767,3 @@ macro_rules! __tick {
         $crate::__paste! { $m! { $($ctx)* $($head)* $($doc)* $($req)* columns [$($done)*] $($tail)* } }
     };
 }
-
-/// The decoder of a tick type: `decode::parse_<type>s`, or the hand-written
-/// decoder of a type the table does not decode.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __parse_fn {
-    (CalendarDay) => { $crate::decode::parse_calendar_days_v3 };
-    (OptionContract) => { $crate::decode::parse_option_contracts_v3 };
-    ($item:ident) => { $crate::__paste!($crate::decode::[<parse_ $item:snake s>]) };
-}
