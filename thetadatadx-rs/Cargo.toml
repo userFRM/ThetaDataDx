@@ -177,7 +177,7 @@ thiserror = "2.0.18"
 tracing = "0.1.44"
 
 # Metrics
-metrics = "0.24.5"
+metrics = "0.25.0"
 # Optional Prometheus exporter (enabled by the `metrics-prometheus` feature).
 metrics-exporter-prometheus = { version = "0.18", optional = true, default-features = false, features = ["http-listener"] }
 
