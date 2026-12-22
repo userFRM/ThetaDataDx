@@ -240,26 +240,20 @@ pub enum ResponseSymbol {
     PerRow(Vec<Box<str>>),
 }
 
-/// Classify the response's `symbol` (root) column: absent, constant across
+/// Classify the response's `symbol` (root) column from its cells, one per
+/// row in row order (`None` for a non-`Text` cell): absent, constant across
 /// all rows (broadcast), or per-row-varying (a multi-symbol snapshot). The
-/// decode seam calls this once per response and attaches the result to the
-/// [`crate::columns::ColumnPresence`] so the projected builders emit the
-/// leading `symbol` column terminal-exact — one value broadcast, one value
-/// per row, or none.
-pub fn response_symbol(table: &proto::DataTable) -> ResponseSymbol {
-    let header_refs: Vec<&str> = table.headers.iter().map(String::as_str).collect();
-    let Some(col_idx) = find_header(&header_refs, "root") else {
-        return ResponseSymbol::Absent;
-    };
-    if table.data_table.is_empty() {
+/// result rides on the [`crate::columns::ColumnPresence`] so the projected
+/// builders emit the leading `symbol` column terminal-exact: one value
+/// broadcast, one value per row, or none.
+pub(crate) fn root_symbol<'a>(
+    cells: impl Iterator<Item = Option<&'a str>> + Clone,
+) -> ResponseSymbol {
+    let mut rest = cells.clone();
+    let Some(first) = rest.next() else {
         return ResponseSymbol::Constant("".into());
-    }
-    let first = root_cell_text(&table.data_table[0], col_idx);
-    if table
-        .data_table
-        .iter()
-        .all(|row| root_cell_text(row, col_idx) == first)
-    {
+    };
+    if rest.all(|cell| cell == first) {
         return match first {
             Some(first) => {
                 // Constant: box the single value once, not per row — a ~1M-row
@@ -271,25 +265,7 @@ pub fn response_symbol(table: &proto::DataTable) -> ResponseSymbol {
     }
     // Varying: one value per row so each row is attributable. A non-`Text`
     // cell yields `""` for that row (the per-column projection nulls it too).
-    ResponseSymbol::PerRow(
-        table
-            .data_table
-            .iter()
-            .map(|row| root_cell_text(row, col_idx).unwrap_or("").into())
-            .collect(),
-    )
-}
-
-/// Borrow a row's `root` (symbol) cell text: `Some` for a `Text` cell,
-/// `None` for anything else (null / non-text), matching the per-column
-/// projection's null handling. Shared by [`response_symbol`] and the
-/// bulk-fetch shard collector's per-chunk root fold, so both classify
-/// cells identically by construction.
-pub(crate) fn root_cell_text(row: &proto::DataValueList, col_idx: usize) -> Option<&str> {
-    match row.values.get(col_idx).and_then(|dv| dv.data_type.as_ref()) {
-        Some(proto::data_value::DataType::Text(s)) => Some(s.as_str()),
-        _ => None,
-    }
+    ResponseSymbol::PerRow(cells.map(|cell| cell.unwrap_or("").into()).collect())
 }
 
 #[cfg(test)]
@@ -361,137 +337,32 @@ mod tests {
         );
     }
 
-    /// `response_symbol` reads the response's constant root from the first
-    /// row, resolving the schema-side `root` against the wire's `symbol`
-    /// header via the shared alias table.
+    /// Every shape a root column classifies to. A varying column keeps one
+    /// value per row, so a multi-symbol snapshot never broadcasts row 0's
+    /// symbol; an unreadable cell is `""` in a varying column and leaves
+    /// nothing to broadcast in a uniform one; a header with no rows still
+    /// keys the column.
     #[test]
-    fn response_symbol_reads_root_via_symbol_alias() {
-        let table = proto::DataTable {
-            headers: vec!["symbol".to_string(), "price".to_string()],
-            data_table: vec![
-                proto::DataValueList {
-                    values: vec![
-                        proto::DataValue {
-                            data_type: Some(proto::data_value::DataType::Text("SPY".into())),
-                        },
-                        proto::DataValue {
-                            data_type: Some(proto::data_value::DataType::Number(1)),
-                        },
-                    ],
-                },
-                proto::DataValueList {
-                    values: vec![
-                        proto::DataValue {
-                            data_type: Some(proto::data_value::DataType::Text("SPY".into())),
-                        },
-                        proto::DataValue {
-                            data_type: Some(proto::data_value::DataType::Number(2)),
-                        },
-                    ],
-                },
-            ],
-        };
-        assert_eq!(
-            response_symbol(&table),
-            ResponseSymbol::Constant("SPY".into())
-        );
-    }
-
-    /// A stock history response carries no `symbol`/`root` header, so
-    /// `response_symbol` is `Absent` — the projected frame gains no `symbol`
-    /// column.
-    #[test]
-    fn response_symbol_absent_header_is_none() {
-        let table = proto::DataTable {
-            headers: vec!["ms_of_day".to_string(), "price".to_string()],
-            data_table: vec![proto::DataValueList {
-                values: vec![
-                    proto::DataValue {
-                        data_type: Some(proto::data_value::DataType::Number(1)),
-                    },
-                    proto::DataValue {
-                        data_type: Some(proto::data_value::DataType::Number(2)),
-                    },
-                ],
-            }],
-        };
-        assert_eq!(response_symbol(&table), ResponseSymbol::Absent);
-    }
-
-    /// A multi-symbol snapshot response carries a per-row-varying `symbol`, so
-    /// `response_symbol` returns `PerRow` with one value per row — each row is
-    /// attributable to its underlying rather than mislabelled with row 0's
-    /// symbol.
-    #[test]
-    fn response_symbol_varying_column_is_per_row() {
-        let row = |sym: &str| proto::DataValueList {
-            values: vec![proto::DataValue {
-                data_type: Some(proto::data_value::DataType::Text(sym.into())),
-            }],
-        };
-        let table = proto::DataTable {
-            headers: vec!["symbol".to_string()],
-            data_table: vec![row("AAPL"), row("MSFT"), row("SPY")],
-        };
-        assert_eq!(
-            response_symbol(&table),
-            ResponseSymbol::PerRow(vec!["AAPL".into(), "MSFT".into(), "SPY".into()]),
-            "a per-row-varying symbol must carry one value per row",
-        );
-    }
-
-    #[test]
-    fn response_symbol_null_first_cell_keeps_later_per_row_values() {
-        let table = proto::DataTable {
-            headers: vec!["symbol".to_string()],
-            data_table: vec![
-                proto::DataValueList {
-                    values: vec![proto::DataValue { data_type: None }],
-                },
-                proto::DataValueList {
-                    values: vec![proto::DataValue {
-                        data_type: Some(proto::data_value::DataType::Text("MSFT".into())),
-                    }],
-                },
-                proto::DataValueList {
-                    values: vec![proto::DataValue {
-                        data_type: Some(proto::data_value::DataType::Text("SPY".into())),
-                    }],
-                },
-            ],
-        };
-        assert_eq!(
-            response_symbol(&table),
-            ResponseSymbol::PerRow(vec!["".into(), "MSFT".into(), "SPY".into()])
-        );
-    }
-
-    /// A non-`Text` cell in a single-row symbol column yields `Absent` (the
-    /// lone value is unreadable, so there is nothing to broadcast) rather than
-    /// broadcasting an empty string.
-    #[test]
-    fn response_symbol_non_text_cell_is_none() {
-        let table = proto::DataTable {
-            headers: vec!["symbol".to_string()],
-            data_table: vec![proto::DataValueList {
-                values: vec![proto::DataValue {
-                    data_type: Some(proto::data_value::DataType::Number(0)),
-                }],
-            }],
-        };
-        assert_eq!(response_symbol(&table), ResponseSymbol::Absent);
-    }
-
-    /// Header present but no data rows -> `Constant("")`: the column set stays
-    /// keyed on the header (matching per-column projection), broadcast over
-    /// zero rows.
-    #[test]
-    fn response_symbol_header_present_no_rows_is_empty() {
-        let table = proto::DataTable {
-            headers: vec!["symbol".to_string()],
-            data_table: Vec::new(),
-        };
-        assert_eq!(response_symbol(&table), ResponseSymbol::Constant("".into()));
+    fn root_symbol_classifies_each_shape() {
+        let cases: [(&[Option<&str>], ResponseSymbol); 5] = [
+            (
+                &[Some("SPY"), Some("SPY")],
+                ResponseSymbol::Constant("SPY".into()),
+            ),
+            (&[], ResponseSymbol::Constant("".into())),
+            (&[None], ResponseSymbol::Absent),
+            (
+                &[Some("AAPL"), Some("MSFT"), Some("SPY")],
+                ResponseSymbol::PerRow(vec!["AAPL".into(), "MSFT".into(), "SPY".into()]),
+            ),
+            (
+                &[None, Some("MSFT")],
+                ResponseSymbol::PerRow(vec!["".into(), "MSFT".into()]),
+            ),
+        ];
+        for (cells, expected) in cases {
+            assert_eq!(root_symbol(cells.iter().copied()), expected, "{cells:?}");
+        }
     }
 
     /// Empty `DataTable` returns empty Vec without alias resolution —

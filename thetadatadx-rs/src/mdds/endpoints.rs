@@ -394,7 +394,6 @@ macro_rules! market_data_endpoint {
                 grpc: [<get_ $name>];
                 request: [<$name:camel Request>];
                 query: [<$name:camel RequestQuery>] { $($f)* };
-                parse: crate::__parse_fn!($item);
                 item: $item;
                 $(dates: $d0 $(, $d)*;)?
                 optional { $($oa: $ot [$($ov)?]),* }
@@ -414,7 +413,6 @@ macro_rules! market_data_endpoint {
                 builder [<$name:camel Builder>];
                 fn $name($($a: $t),*) -> $item;
                 query: [<$wire:camel RequestQuery>] { $($f)* };
-                parse: crate::__parse_fn!($item);
                 $(dates: $d0 $(, $d)*;)?
                 optional { $($oa: $ot [$($ov)?]),* }
             }

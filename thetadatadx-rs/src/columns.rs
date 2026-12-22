@@ -261,7 +261,7 @@ pub(crate) fn present_columns_from(
 /// Resolve the present public `CalendarDay` fields from the v3 calendar wire
 /// headers.
 ///
-/// Calendar rows are parsed by `parse_calendar_days_v3`, not the generated
+/// Calendar rows are decoded by a hand-written row decoder, not the generated
 /// parser, because the server renames columns (`type` -> `status`,
 /// `open` -> `open_time`, `close` -> `close_time`) and sends text-formatted
 /// dates and times the generated parser does not model. This table maps the

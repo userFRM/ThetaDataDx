@@ -1358,7 +1358,7 @@ pub(crate) struct TypedBand<T> {
 /// each chunk is decode-hot.
 ///
 /// The single-stream buffered path classifies the merged table's root
-/// column in one pass (`decode::extract::response_symbol`): absent,
+/// column in one pass (`decode::extract::root_symbol`): absent,
 /// constant across every row, or per-row varying. The shard path folds
 /// the same classification incrementally: the constant column the
 /// single-underlying history endpoints broadcast stays one `Uniform`
@@ -1373,7 +1373,7 @@ pub(crate) enum RootColumn {
     #[default]
     Unobserved,
     /// Every observed row's cell decodes to this value (`None` = a
-    /// non-`Text` / null cell, matching `response_symbol`).
+    /// non-`Text` / null cell, matching `root_symbol`).
     Uniform(Option<Box<str>>),
     /// Per-row cell values, aligned with the band's rows.
     PerRow(Vec<Option<Box<str>>>),
@@ -1639,38 +1639,58 @@ where
         rows.extend_from_slice(&bands[run.band].rows[run.start..run.start + run.len]);
     }
 
-    // Column presence + response symbol, exactly as the single-stream
-    // path derives them from the merged table. A tick that owns a
-    // `symbol` column emits it from its own field; otherwise classify
-    // the response root column (constant broadcast / per-row / absent),
-    // matching `response_symbol`.
-    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
-    let mut columns = T::present_columns(&header_refs);
-    if !columns.contains("symbol") && find_header(&header_refs, "root").is_some() {
-        columns = match fold_root_columns(&bands) {
-            RootFold::Empty => columns.with_symbol(""),
-            RootFold::Constant(symbol) => columns.with_symbol(symbol),
-            RootFold::Absent => columns,
-            RootFold::Varying => {
-                // One value per row, permuted by the same descriptors as
-                // the rows so each row keeps its own cell.
-                let mut symbols: Vec<Box<str>> = Vec::with_capacity(total_rows);
-                for run in &runs {
-                    let root = &bands[run.band].root;
-                    symbols.extend(
-                        (run.start..run.start + run.len)
-                            .map(|index| Box::<str>::from(root.cell(index).unwrap_or(""))),
-                    );
-                }
-                columns.with_symbols(symbols)
-            }
-        };
-    }
+    let columns = response_columns(
+        headers,
+        &bands,
+        runs.iter()
+            .flat_map(|run| (run.start..run.start + run.len).map(|index| (run.band, index))),
+    );
     Ok(Ticks::new(rows, columns))
 }
 
+/// One stream's typed rows as the response, in the server's order: the
+/// buffered single-stream request.
+pub(crate) fn band_ticks<T: WireColumns>(band: TypedBand<T>) -> Ticks<T> {
+    let bands = [band];
+    let columns = response_columns(
+        &bands[0].headers,
+        &bands,
+        (0..bands[0].rows.len()).map(|index| (0, index)),
+    );
+    let [band] = bands;
+    Ticks::new(band.rows, columns)
+}
+
+/// Column presence and response symbol, exactly as a whole-table pass
+/// derives them: a tick that owns a `symbol` column emits it from its own
+/// field; otherwise the response root column is classified (constant
+/// broadcast / per-row / absent), matching `root_symbol`. `order`
+/// names each output row as `(band, row)`, so per-row symbols follow the
+/// rows.
+fn response_columns<T: WireColumns>(
+    headers: &[String],
+    bands: &[TypedBand<T>],
+    order: impl Iterator<Item = (usize, usize)>,
+) -> crate::columns::ColumnPresence {
+    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let columns = T::present_columns(&header_refs);
+    if columns.contains("symbol") || find_header(&header_refs, "root").is_none() {
+        return columns;
+    }
+    match fold_root_columns(bands) {
+        RootFold::Empty => columns.with_symbol(""),
+        RootFold::Constant(symbol) => columns.with_symbol(symbol),
+        RootFold::Absent => columns,
+        RootFold::Varying => columns.with_symbols(
+            order
+                .map(|(band, index)| Box::<str>::from(bands[band].root.cell(index).unwrap_or("")))
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
 /// Merged classification of the bands' root columns — the cross-band
-/// fold of [`RootColumn`], mirroring `response_symbol`'s row-level pass
+/// fold of [`RootColumn`], mirroring `root_symbol`'s row-level pass
 /// over the merged table.
 enum RootFold {
     /// Header present, zero rows in every band: `Constant("")`.
@@ -3026,7 +3046,7 @@ mod tests {
     fn merge_broadcasts_the_constant_root_symbol() {
         // Every shardable history endpoint sends one constant root; the
         // merged frame must carry it exactly as the single-stream
-        // `response_symbol` pass does.
+        // `root_symbol` pass does.
         let band1 = rooted_band(
             vec![tick(20260710, 100.0, 'C', 1)],
             RootColumn::Uniform(Some("SPXW".into())),
@@ -3070,7 +3090,7 @@ mod tests {
     fn merge_fills_empty_string_for_non_text_root_cells_when_varying() {
         // A per-row fold carries `None` for non-Text/null cells; the
         // emitted per-row symbol is "" for those rows, matching
-        // `response_symbol`.
+        // `root_symbol`.
         let band = rooted_band(
             vec![tick(20260710, 100.0, 'C', 1), tick(20260710, 100.0, 'C', 2)],
             RootColumn::PerRow(vec![Some("SPXW".into()), None]),
@@ -3087,7 +3107,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_root_classification_edge_shapes_match_response_symbol() {
+    fn merge_root_classification_edge_shapes_match_root_symbol() {
         // All-null root cells → no symbol (Absent).
         let band = rooted_band(
             vec![tick(20260710, 100.0, 'C', 1)],

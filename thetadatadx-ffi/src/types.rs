@@ -402,7 +402,7 @@ impl ThetaDataDxColumnPresence {
         // than dropping it. Dropping would shift every later row's symbol and
         // silently lose the whole column; the empty-string substitution keeps
         // the column row-aligned, matching the decode's own per-row null
-        // handling (`response_symbol` yields `""` for an unrepresentable cell).
+        // handling (`root_symbol` yields `""` for an unrepresentable cell).
         let (symbols, symbols_len) = match present.symbols() {
             Some(syms) if !syms.is_empty() => {
                 let owned: Vec<*const c_char> = syms

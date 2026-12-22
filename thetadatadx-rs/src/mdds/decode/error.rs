@@ -8,7 +8,6 @@
 //!
 //! Behaviour mirrors the JVM terminal.
 
-use crate::proto;
 use thiserror::Error as ThisError;
 
 /// Per-cell decode failure. Produced by the `row_*` helpers when a cell does
@@ -144,18 +143,4 @@ pub enum DecodeError {
         /// The wire `epoch_ms` value, captured verbatim.
         raw: u64,
     },
-}
-
-/// Name the `DataType` variant for error messages. `None` is treated as a
-/// missing `data_type` oneof (protobuf cell with no variant set).
-pub(crate) fn observed_name(dt: Option<&proto::data_value::DataType>) -> &'static str {
-    match dt {
-        Some(proto::data_value::DataType::Number(_)) => "Number",
-        Some(proto::data_value::DataType::Text(_)) => "Text",
-        Some(proto::data_value::DataType::Price(_)) => "Price",
-        Some(proto::data_value::DataType::Timestamp(_)) => "Timestamp",
-        Some(proto::data_value::DataType::NullValue(_)) => "NullValue",
-        Some(proto::data_value::DataType::Boolean(_)) => "Boolean",
-        None => "Unset",
-    }
 }

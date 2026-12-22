@@ -1,7 +1,8 @@
 //! Allocations-per-decoded-row gate harness (issue #696, metric 1).
 //!
-//! Decodes a fixed fixture of each representative tick type — trade,
-//! quote, OHLC — through the public MDDS decode path and records the
+//! Decodes a fixed fixture of each representative tick type (trade, quote,
+//! OHLC, and a chain-shaped option quote whose symbol, expiration and right
+//! arrive as text) through the request path's own decode and records the
 //! number of heap allocations charged per decoded row. The figure is
 //! written to `target/perf-gate/decode_allocations.json`, which
 //! `scripts/ci/check_perf_gate.py` diffs against the committed baseline.
@@ -30,10 +31,9 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 
-use thetadatadx::decode::{
-    decode_data_table, parse_ohlc_ticks, parse_quote_ticks, parse_trade_ticks,
-};
+use thetadatadx::decode::decode_response;
 use thetadatadx::wire as proto;
+use thetadatadx::{OhlcTick, QuoteTick, TradeTick};
 
 #[path = "perf_gate_support/perf_alloc.rs"]
 mod perf_alloc;
@@ -105,6 +105,62 @@ fn build_trade_data_table(n: usize) -> proto::DataTable {
     }
 }
 
+/// 13-column option quote `DataTable`, shaped as `option_history_quote`
+/// answers for a chain: the contract's symbol, expiration and right as text,
+/// its strike as a price, and a zoned timestamp.
+fn build_option_quote_data_table(n: usize) -> proto::DataTable {
+    let headers = [
+        "symbol",
+        "expiration",
+        "strike",
+        "right",
+        "timestamp",
+        "bid_size",
+        "bid_exchange",
+        "bid",
+        "bid_condition",
+        "ask_size",
+        "ask_exchange",
+        "ask",
+        "ask_condition",
+    ]
+    .map(String::from)
+    .to_vec();
+    let text = |s: &str| proto::DataValue {
+        data_type: Some(proto::data_value::DataType::Text(s.to_string())),
+    };
+    let mut rows = Vec::with_capacity(n);
+    for i in 0..n {
+        let bid = 1_250 + (i % 300) as i32;
+        rows.push(row_of(vec![
+            text("SPY"),
+            text("2024-06-21"),
+            dv_price(500_000 + (i % 40) as i32 * 1_000, 7),
+            text(if i % 2 == 0 { "CALL" } else { "PUT" }),
+            proto::DataValue {
+                data_type: Some(proto::data_value::DataType::Timestamp(
+                    proto::ZonedDateTime {
+                        epoch_ms: 1_718_371_800_000 + i as u64 * 10_000,
+                        zone: 0,
+                    },
+                )),
+            },
+            dv_number(10 + (i % 100) as i64),
+            dv_number(4),
+            dv_price(bid, 8),
+            dv_number(1),
+            dv_number(5 + (i % 80) as i64),
+            dv_number(4),
+            dv_price(bid + 3, 8),
+            dv_number(1),
+        ]));
+    }
+    proto::DataTable {
+        headers,
+        data_table: rows,
+    }
+}
+
 /// 8-column OHLC-tick `DataTable` — the canonical MDDS OHLC schema.
 fn build_ohlc_data_table(n: usize) -> proto::DataTable {
     let headers = vec![
@@ -162,30 +218,23 @@ fn uncompressed_response(table: &proto::DataTable) -> proto::ResponseData {
 // before bracketing to retire any first-call lazy initialisation so the
 // bracketed pass measures steady-state decode allocations only.
 
-/// Decode `response` end to end: protobuf table decode followed by the
-/// typed tick parse, exactly as a client receiving this payload would.
-/// Returns the decoded row count so the caller can assert the fixture
-/// drove the expected number of rows.
+/// Decode `response` end to end, as a request decodes the chunk it
+/// arrived as. Returns the decoded row count so the caller can assert the
+/// fixture drove the expected number of rows.
 fn decode_trade(response: &proto::ResponseData) -> usize {
-    let mut r = response.clone();
-    let table = decode_data_table(&mut r).expect("decode trade table");
-    let ticks = parse_trade_ticks(&table).expect("parse trade ticks");
+    let ticks = decode_response::<TradeTick>(vec![response.clone()]).expect("decode trades");
     black_box(&ticks);
     ticks.len()
 }
 
 fn decode_quote(response: &proto::ResponseData) -> usize {
-    let mut r = response.clone();
-    let table = decode_data_table(&mut r).expect("decode quote table");
-    let ticks = parse_quote_ticks(&table).expect("parse quote ticks");
+    let ticks = decode_response::<QuoteTick>(vec![response.clone()]).expect("decode quotes");
     black_box(&ticks);
     ticks.len()
 }
 
 fn decode_ohlc(response: &proto::ResponseData) -> usize {
-    let mut r = response.clone();
-    let table = decode_data_table(&mut r).expect("decode ohlc table");
-    let ticks = parse_ohlc_ticks(&table).expect("parse ohlc ticks");
+    let ticks = decode_response::<OhlcTick>(vec![response.clone()]).expect("decode bars");
     black_box(&ticks);
     ticks.len()
 }
@@ -220,11 +269,17 @@ fn bench_decode_allocations(c: &mut Criterion) {
     let trade = uncompressed_response(&build_trade_data_table(FIXTURE_ROWS));
     let quote = uncompressed_response(&build_quote_data_table(FIXTURE_ROWS));
     let ohlc = uncompressed_response(&build_ohlc_data_table(FIXTURE_ROWS));
+    let option_quote = uncompressed_response(&build_option_quote_data_table(FIXTURE_ROWS));
 
     let samples = vec![
         sample_decode("decode_allocations/trade", &trade, decode_trade),
         sample_decode("decode_allocations/quote", &quote, decode_quote),
         sample_decode("decode_allocations/ohlc", &ohlc, decode_ohlc),
+        sample_decode(
+            "decode_allocations/option_quote",
+            &option_quote,
+            decode_quote,
+        ),
     ];
 
     for s in &samples {

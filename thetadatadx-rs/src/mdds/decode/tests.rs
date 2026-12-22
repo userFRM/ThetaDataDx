@@ -2,22 +2,39 @@
 //! parsers. Eastern-time / DST primitive tests live with their canonical
 //! home in `crate::tdbe::time`.
 
-use super::cell::{
-    row_date, row_number, row_number_i64, row_price_f64, row_price_type, row_price_value, row_text,
-};
-use super::dual_type_columns::{
-    parse_calendar_days_v3, parse_iso_date, parse_option_contracts_v3, parse_time_text,
-};
+use super::DecodeError;
+use super::cell::{row_date, row_number, row_number_i64, row_price_f64, row_text};
+use super::dual_type_columns::{parse_iso_date, parse_time_text};
 #[cfg(feature = "__internal")]
 use super::extract_number_column;
-use super::{
-    DecodeError, parse_eod_ticks, parse_greeks_all_ticks, parse_greeks_first_order_ticks,
-    parse_greeks_second_order_ticks, parse_greeks_third_order_ticks, parse_interval_quote_ticks,
-    parse_quote_ticks, parse_trade_quote_ticks, parse_trade_ticks,
-};
+use super::rows::{DecodeRow, decode_chunk};
+use super::wire::{Cell, WireTable};
 use crate::columns::WireColumns;
 use crate::proto;
-use crate::tdbe::types::tick::{EodTick, IntervalQuoteTick, TradeQuoteTick};
+use crate::tdbe::types::tick::{
+    CalendarDay, EodTick, GreeksAllTick, GreeksFirstOrderTick, GreeksSecondOrderTick,
+    GreeksThirdOrderTick, IntervalQuoteTick, OptionContract, QuoteTick, TradeQuoteTick, TradeTick,
+};
+
+/// Decode a built table as a request decodes a chunk: from its encoded bytes.
+fn decode<T: DecodeRow>(table: &proto::DataTable) -> Result<Vec<T>, DecodeError> {
+    let bytes = prost::Message::encode_to_vec(table);
+    let table = WireTable::parse(&bytes).expect("an encoded table reads");
+    let mut rows = Vec::new();
+    match decode_chunk(&table, &table.headers, None, &mut rows) {
+        Ok(_) => Ok(rows),
+        Err(crate::error::Error::Decode {
+            source: Some(source),
+            ..
+        }) => Err(*source.downcast().expect("a cell error")),
+        Err(err) => panic!("not a cell error: {err:?}"),
+    }
+}
+
+/// A built row's cells, as the decoders read them.
+fn cells(row: &proto::DataValueList) -> Vec<Cell<'_>> {
+    row.values.iter().map(Cell::from).collect()
+}
 
 /// Build a DataValue containing a Number.
 fn dv_number(n: i64) -> proto::DataValue {
@@ -71,13 +88,13 @@ fn row_of(values: Vec<proto::DataValue>) -> proto::DataValueList {
 #[test]
 fn row_number_returns_value_for_number_cell() {
     let row = row_of(vec![dv_number(42)]);
-    assert_eq!(row_number(&row, 0).unwrap(), Some(42));
+    assert_eq!(row_number(&cells(&row), 0).unwrap(), Some(42));
 }
 
 #[test]
 fn row_number_returns_none_for_null_cell() {
     let row = row_of(vec![dv_null()]);
-    assert_eq!(row_number(&row, 0).unwrap(), None);
+    assert_eq!(row_number(&cells(&row), 0).unwrap(), None);
 }
 
 #[test]
@@ -87,7 +104,7 @@ fn row_number_errors_on_unset_cell() {
     // and throws; we surface it as `TypeMismatch { observed: "Unset" }`.
     let row = row_of(vec![dv_missing()]);
     assert_eq!(
-        row_number(&row, 0),
+        row_number(&cells(&row), 0),
         Err(DecodeError::TypeMismatch {
             column: 0,
             expected: "Number|Timestamp",
@@ -100,7 +117,7 @@ fn row_number_errors_on_unset_cell() {
 fn row_number_errors_on_out_of_bounds() {
     let row = row_of(vec![]);
     assert_eq!(
-        row_number(&row, 5),
+        row_number(&cells(&row), 5),
         Err(DecodeError::MissingCell { column: 5 })
     );
 }
@@ -109,7 +126,7 @@ fn row_number_errors_on_out_of_bounds() {
 fn row_number_errors_on_text_cell() {
     let row = row_of(vec![dv_text("oops")]);
     assert_eq!(
-        row_number(&row, 0),
+        row_number(&cells(&row), 0),
         Err(DecodeError::TypeMismatch {
             column: 0,
             expected: "Number|Timestamp",
@@ -122,7 +139,7 @@ fn row_number_errors_on_text_cell() {
 fn row_number_errors_on_price_cell() {
     let row = row_of(vec![dv_price(12345, 10)]);
     assert_eq!(
-        row_number(&row, 0),
+        row_number(&cells(&row), 0),
         Err(DecodeError::TypeMismatch {
             column: 0,
             expected: "Number|Timestamp",
@@ -136,7 +153,7 @@ fn row_number_accepts_timestamp_for_time_columns() {
     // v3 MDDS sends `ms_of_day` as a Timestamp.
     let epoch_ms: u64 = 1_775_050_200_000; // 2026-04-01 09:30 ET
     let row = row_of(vec![dv_timestamp(epoch_ms)]);
-    assert_eq!(row_number(&row, 0).unwrap(), Some(34_200_000));
+    assert_eq!(row_number(&cells(&row), 0).unwrap(), Some(34_200_000));
 }
 
 #[test]
@@ -153,12 +170,12 @@ fn timestamp_cell_rejects_out_of_range_epoch_ms() {
     ] {
         let row = row_of(vec![dv_timestamp(hostile)]);
         assert_eq!(
-            row_date(&row, 0),
+            row_date(&cells(&row), 0),
             Err(DecodeError::TimestampOutOfRange { raw: hostile }),
             "row_date must reject out-of-range epoch_ms {hostile}",
         );
         assert_eq!(
-            row_number(&row, 0),
+            row_number(&cells(&row), 0),
             Err(DecodeError::TimestampOutOfRange { raw: hostile }),
             "row_number must reject out-of-range epoch_ms {hostile}",
         );
@@ -169,7 +186,7 @@ fn timestamp_cell_rejects_out_of_range_epoch_ms() {
 fn row_text_errors_on_number_cell() {
     let row = row_of(vec![dv_number(42)]);
     assert_eq!(
-        row_text(&row, 0),
+        row_text(&cells(&row), 0),
         Err(DecodeError::TypeMismatch {
             column: 0,
             expected: "Text",
@@ -182,7 +199,7 @@ fn row_text_errors_on_number_cell() {
 fn row_price_f64_accepts_number_cell() {
     // Documented v3 MDDS behavior: f64 fields may arrive as plain Number.
     let row = row_of(vec![dv_number(1_500_000)]);
-    assert_eq!(row_price_f64(&row, 0).unwrap(), Some(1_500_000.0));
+    assert_eq!(row_price_f64(&cells(&row), 0).unwrap(), Some(1_500_000.0));
 }
 
 #[test]
@@ -194,34 +211,10 @@ fn row_price_f64_reads_a_decimal_text_cell_and_refuses_any_other_text() {
         dv_text("SPY"),
         dv_text("NaN"),
     ]);
-    assert_eq!(row_price_f64(&row, 0).unwrap(), Some(10.26));
-    assert_eq!(row_price_f64(&row, 1).unwrap(), Some(0.0001));
-    assert!(row_price_f64(&row, 2).is_err());
-    assert!(row_price_f64(&row, 3).is_err());
-}
-
-#[test]
-fn row_price_value_returns_value_for_price_cell() {
-    let row = row_of(vec![dv_price(12345, 10)]);
-    assert_eq!(row_price_value(&row, 0).unwrap(), Some(12345));
-}
-
-#[test]
-fn row_price_value_returns_none_for_null_cell() {
-    let row = row_of(vec![dv_null()]);
-    assert_eq!(row_price_value(&row, 0).unwrap(), None);
-}
-
-#[test]
-fn row_price_type_returns_type_for_price_cell() {
-    let row = row_of(vec![dv_price(12345, 10)]);
-    assert_eq!(row_price_type(&row, 0).unwrap(), Some(10));
-}
-
-#[test]
-fn row_price_type_returns_none_for_null_cell() {
-    let row = row_of(vec![dv_null()]);
-    assert_eq!(row_price_type(&row, 0).unwrap(), None);
+    assert_eq!(row_price_f64(&cells(&row), 0).unwrap(), Some(10.26));
+    assert_eq!(row_price_f64(&cells(&row), 1).unwrap(), Some(0.0001));
+    assert!(row_price_f64(&cells(&row), 2).is_err());
+    assert!(row_price_f64(&cells(&row), 3).is_err());
 }
 
 #[test]
@@ -265,7 +258,7 @@ fn null_cells_dont_corrupt_trade_ticks() {
         ])],
     };
 
-    let ticks = parse_trade_ticks(&table).unwrap();
+    let ticks = decode::<TradeTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let tick = &ticks[0];
     assert_eq!(tick.ms_of_day, 34200000);
@@ -311,7 +304,7 @@ fn parse_eod_timestamp_aliases_decode_time_and_date_separately() {
         ])],
     };
 
-    let ticks = parse_eod_ticks(&table).unwrap();
+    let ticks = decode::<EodTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     assert_eq!(ticks[0].created_ms_of_day, 34_200_000);
     assert_eq!(ticks[0].last_trade_ms_of_day, 34_200_000);
@@ -351,7 +344,7 @@ fn flat_file_time_columns_decode_under_the_terminal_names() {
         "root,ms_of_day,ms_of_day2,open,high,low,close,volume,count,bid_size,bid_exchange,bid,bid_condition,ask_size,ask_exchange,ask,ask_condition,date",
         "\"HCMA\",62128177,57600350,\"10.3\",\"10.3\",\"10.3\",\"10.3\",112241,101,100,7,\"10.26\",0,100,7,\"10.35\",0,20261021",
     );
-    let tick = parse_eod_ticks(&eod).unwrap()[0];
+    let tick = decode::<EodTick>(&eod).unwrap()[0];
     assert_eq!(
         (tick.created_ms_of_day, tick.last_trade_ms_of_day, tick.date),
         (62_128_177, 57_600_350, 20_261_021)
@@ -364,7 +357,7 @@ fn flat_file_time_columns_decode_under_the_terminal_names() {
         "root,expiration,strike,right,ms_of_day,sequence,ext_condition1,ext_condition2,ext_condition3,ext_condition4,condition,size,exchange,price,condition_flags,price_flags,volume_type,records_back,ms_of_day2,bid_size,bid_exchange,bid,bid_condition,ask_size,ask_exchange,ask,ask_condition,date",
         "\"SPY\",20261030,\"808.0\",\"C\",38866492,996731438,255,255,255,255,134,1,6,\"0.05\",0,7,0,0,38866311,631,6,\"0.05\",50,1217,42,\"0.06\",50,20261021",
     );
-    let tick = parse_trade_quote_ticks(&trade_quote).unwrap()[0];
+    let tick = decode::<TradeQuoteTick>(&trade_quote).unwrap()[0];
     assert_eq!(
         (
             tick.ms_of_day,
@@ -381,7 +374,7 @@ fn flat_file_time_columns_decode_under_the_terminal_names() {
         "root,interval_ms_of_day,quote_ms_of_day,bid_size,bid_exchange,bid,bid_condition,ask_size,ask_exchange,ask,ask_condition,date",
         "\"HCMA\",14460000,14401256,100,7,\"10.26\",0,100,7,\"10.35\",0,20261021",
     );
-    let tick = parse_interval_quote_ticks(&quote).unwrap()[0];
+    let tick = decode::<IntervalQuoteTick>(&quote).unwrap()[0];
     assert_eq!(
         (tick.interval_ms_of_day, tick.quote_ms_of_day, tick.date),
         (14_460_000, 14_401_256, 20_261_021)
@@ -400,7 +393,7 @@ fn row_number_i64_decodes_price_cells() {
     // Example: Price { value: 3842, type: 19 } = 3842 * 10^9 = 3_842_000_000_000
     let row = row_of(vec![dv_price(3842, 19)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap(),
+        row_number_i64(&cells(&row), 0).unwrap(),
         Some(3_842_000_000_000_i64)
     );
 }
@@ -408,20 +401,20 @@ fn row_number_i64_decodes_price_cells() {
 #[test]
 fn row_number_i64_still_decodes_number_cells() {
     let row = row_of(vec![dv_number(999_999_999)]);
-    assert_eq!(row_number_i64(&row, 0).unwrap(), Some(999_999_999));
+    assert_eq!(row_number_i64(&cells(&row), 0).unwrap(), Some(999_999_999));
 }
 
 #[test]
 fn row_number_i64_returns_none_for_null() {
     let row = row_of(vec![dv_null()]);
-    assert_eq!(row_number_i64(&row, 0).unwrap(), None);
+    assert_eq!(row_number_i64(&cells(&row), 0).unwrap(), None);
 }
 
 #[test]
 fn row_number_i64_errors_on_text_cell() {
     let row = row_of(vec![dv_text("oops")]);
     assert_eq!(
-        row_number_i64(&row, 0),
+        row_number_i64(&cells(&row), 0),
         Err(DecodeError::TypeMismatch {
             column: 0,
             expected: "Number|Price",
@@ -434,7 +427,7 @@ fn row_number_i64_errors_on_text_cell() {
 #[test]
 fn row_number_i64_price_cell_returns_bit_exact_i64() {
     let row = row_of(vec![dv_price(1_073_741_823, 17)]);
-    let got = row_number_i64(&row, 0).unwrap().expect("Some");
+    let got = row_number_i64(&cells(&row), 0).unwrap().expect("Some");
     assert_eq!(got, 10_737_418_230_000_000_i64);
     assert!(got > (1_i64 << 53));
 }
@@ -445,7 +438,7 @@ fn row_number_i64_price_cell_returns_bit_exact_i64() {
 #[test]
 fn row_number_i64_price_zero_value_short_circuits() {
     let row = row_of(vec![dv_price(0, 19)]);
-    assert_eq!(row_number_i64(&row, 0), Ok(Some(0)));
+    assert_eq!(row_number_i64(&cells(&row), 0), Ok(Some(0)));
 }
 
 /// `row_number_i64` and `row_price_f64` must agree on the same wire
@@ -456,8 +449,8 @@ fn row_number_i64_price_zero_value_short_circuits() {
 #[test]
 fn row_number_i64_matches_row_price_f64_at_type_19() {
     let row = row_of(vec![dv_price(42, 19)]);
-    let as_int = row_number_i64(&row, 0).unwrap().expect("Some");
-    let as_float = row_price_f64(&row, 0).unwrap().expect("Some");
+    let as_int = row_number_i64(&cells(&row), 0).unwrap().expect("Some");
+    let as_float = row_price_f64(&cells(&row), 0).unwrap().expect("Some");
     assert_eq!(as_int, 42_000_000_000_i64);
     assert!((as_float - 42_000_000_000.0_f64).abs() < 1.0);
 }
@@ -468,7 +461,7 @@ fn row_number_i64_matches_row_price_f64_at_type_19() {
 fn row_number_i64_rejects_price_type_above_max() {
     let row = row_of(vec![dv_price(7, 20)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap_err(),
+        row_number_i64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 20 },
     );
 }
@@ -480,7 +473,7 @@ fn row_number_i64_rejects_price_type_above_max() {
 fn row_price_f64_rejects_price_type_above_max() {
     let row = row_of(vec![dv_price(7, 20)]);
     assert_eq!(
-        row_price_f64(&row, 0).unwrap_err(),
+        row_price_f64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 20 },
     );
 }
@@ -490,7 +483,7 @@ fn row_price_f64_rejects_price_type_above_max() {
 fn row_number_i64_rejects_price_type_21() {
     let row = row_of(vec![dv_price(7, 21)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap_err(),
+        row_number_i64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 21 },
     );
 }
@@ -500,7 +493,7 @@ fn row_number_i64_rejects_price_type_21() {
 fn row_number_i64_rejects_price_type_100() {
     let row = row_of(vec![dv_price(7, 100)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap_err(),
+        row_number_i64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 100 },
     );
 }
@@ -511,7 +504,7 @@ fn row_number_i64_rejects_price_type_100() {
 fn row_number_i64_rejects_price_type_i32_max() {
     let row = row_of(vec![dv_price(7, i32::MAX)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap_err(),
+        row_number_i64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: i32::MAX },
     );
 }
@@ -522,7 +515,7 @@ fn row_number_i64_rejects_price_type_i32_max() {
 fn row_number_i64_rejects_negative_price_type() {
     let row = row_of(vec![dv_price(7, -1)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap_err(),
+        row_number_i64(&cells(&row), 0).unwrap_err(),
         DecodeError::InvalidPriceType { raw: -1 },
     );
 }
@@ -535,7 +528,7 @@ fn row_number_i64_rejects_negative_price_type() {
 fn row_number_i64_max_in_range_price_fits_i64() {
     let row = row_of(vec![dv_price(i32::MAX, 19)]);
     assert_eq!(
-        row_number_i64(&row, 0).unwrap(),
+        row_number_i64(&cells(&row), 0).unwrap(),
         Some(2_147_483_647_000_000_000_i64),
     );
 }
@@ -554,7 +547,7 @@ fn parse_calendar_v3_holiday() {
         ])],
     };
 
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     let d = &days[0];
     assert_eq!(d.date, 20250101);
@@ -577,7 +570,7 @@ fn parse_calendar_v3_open_day() {
         ])],
     };
 
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     let d = &days[0];
     assert_eq!(d.date, 0); // no date column
@@ -600,7 +593,7 @@ fn parse_calendar_v3_early_close() {
         ])],
     };
 
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     let d = &days[0];
     assert_eq!(d.date, 20251128);
@@ -617,7 +610,7 @@ fn parse_calendar_v3_weekend() {
         data_table: vec![row_of(vec![dv_text("weekend"), dv_null(), dv_null()])],
     };
 
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     let d = &days[0];
     assert_eq!(d.status, crate::tdbe::CalendarStatus::Weekend);
@@ -774,7 +767,7 @@ fn parse_trade_ticks_propagates_type_mismatch() {
         headers: vec!["ms_of_day".into(), "price".into()],
         data_table: vec![row_of(vec![dv_text("not-a-number"), dv_price(15000, 10)])],
     };
-    let err = parse_trade_ticks(&table).unwrap_err();
+    let err = decode::<TradeTick>(&table).unwrap_err();
     assert_eq!(
         err,
         DecodeError::ColumnTypeMismatch {
@@ -805,7 +798,7 @@ fn parse_option_contracts_v3_errors_on_unset_expiration() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_missing()])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Number|Text",
@@ -821,7 +814,7 @@ fn parse_option_contracts_v3_errors_on_unset_right() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_missing()])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Number|Text",
@@ -837,7 +830,7 @@ fn parse_calendar_days_v3_errors_on_unset_date() {
         data_table: vec![row_of(vec![dv_missing(), dv_text("open")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 0,
             expected: "Number|Timestamp|Text",
@@ -859,7 +852,7 @@ fn parse_calendar_days_v3_errors_on_unset_open_time() {
         ])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Text|Number",
@@ -876,7 +869,7 @@ fn parse_eod_ticks_errors_on_unset_cell() {
         headers: vec!["timestamp".into(), "open".into()],
         data_table: vec![row_of(vec![dv_missing(), dv_number(15000)])],
     };
-    let err = parse_eod_ticks(&table).unwrap_err();
+    let err = decode::<EodTick>(&table).unwrap_err();
     assert_eq!(
         err,
         DecodeError::ColumnTypeMismatch {
@@ -903,7 +896,7 @@ fn parse_trade_ticks_errors_on_unset_injected_expiration() {
             dv_missing(),
         ])],
     };
-    let err = parse_trade_ticks(&table).unwrap_err();
+    let err = decode::<TradeTick>(&table).unwrap_err();
     assert_eq!(
         err,
         DecodeError::ColumnTypeMismatch {
@@ -926,7 +919,7 @@ fn parse_trade_ticks_errors_on_unset_injected_right() {
             dv_missing(),
         ])],
     };
-    let err = parse_trade_ticks(&table).unwrap_err();
+    let err = decode::<TradeTick>(&table).unwrap_err();
     assert_eq!(
         err,
         DecodeError::ColumnTypeMismatch {
@@ -959,7 +952,7 @@ fn parse_greeks_all_ticks_decodes_price_encoded_greeks() {
             dv_price(5, 9),
         ])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     assert!((ticks[0].implied_volatility - 0.1234).abs() < 1e-10);
     assert!((ticks[0].delta - 0.5).abs() < 1e-10);
@@ -978,7 +971,7 @@ fn parse_greeks_first_order_ticks_reads_the_implied_vol_source() {
             row_of(vec![dv_number(34_200_000), dv_text("extrapolated")]),
         ],
     };
-    let ticks = parse_greeks_first_order_ticks(&binomial).unwrap();
+    let ticks = decode::<GreeksFirstOrderTick>(&binomial).unwrap();
     assert!(ticks.iter().all(|t| t.has_implied_vol_source));
     assert_eq!(ticks[0].implied_vol_source, ImpliedVolSource::OutOfTheMoney);
     assert_eq!(ticks[1].implied_vol_source, ImpliedVolSource::Extrapolated);
@@ -987,14 +980,14 @@ fn parse_greeks_first_order_ticks_reads_the_implied_vol_source() {
         headers: vec!["ms_of_day".into()],
         data_table: vec![row_of(vec![dv_number(34_200_000)])],
     };
-    let ticks = parse_greeks_first_order_ticks(&black_scholes).unwrap();
+    let ticks = decode::<GreeksFirstOrderTick>(&black_scholes).unwrap();
     assert!(!ticks[0].has_implied_vol_source);
 
     let drifted = proto::DataTable {
         headers: vec!["ms_of_day".into(), "implied_vol_source".into()],
         data_table: vec![row_of(vec![dv_number(34_200_000), dv_text("midpoint")])],
     };
-    assert!(parse_greeks_first_order_ticks(&drifted).is_err());
+    assert!(decode::<GreeksFirstOrderTick>(&drifted).is_err());
 }
 
 /// Pin the `implied_vol -> implied_volatility` and
@@ -1035,7 +1028,7 @@ fn parse_greeks_all_ticks_resolves_implied_vol_and_underlying_timestamp_aliases(
             dv_timestamp(1_774_987_199_834),
         ])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1075,7 +1068,7 @@ fn parse_greeks_all_ticks_still_decodes_number_cells() {
         headers: vec!["ms_of_day".into(), "implied_volatility".into()],
         data_table: vec![row_of(vec![dv_number(34_200_000), dv_number(0)])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     assert!(ticks[0].implied_volatility.abs() < 1e-10);
 }
@@ -1114,7 +1107,7 @@ fn parse_greeks_all_ticks_decodes_first_order_subset_with_silent_gaps() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1181,7 +1174,7 @@ fn parse_greeks_all_ticks_decodes_second_order_subset_with_silent_gaps() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1234,7 +1227,7 @@ fn parse_greeks_all_ticks_decodes_third_order_subset_with_silent_gaps() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_all_ticks(&table).unwrap();
+    let ticks = decode::<GreeksAllTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1298,7 +1291,7 @@ fn parse_greeks_first_order_ticks_decodes_first_order_subset() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_first_order_ticks(&table).unwrap();
+    let ticks = decode::<GreeksFirstOrderTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1357,7 +1350,7 @@ fn parse_greeks_second_order_ticks_decodes_second_order_subset() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_second_order_ticks(&table).unwrap();
+    let ticks = decode::<GreeksSecondOrderTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1414,7 +1407,7 @@ fn parse_greeks_third_order_ticks_decodes_third_order_subset() {
             dv_number(20_240_614),
         ])],
     };
-    let ticks = parse_greeks_third_order_ticks(&table).unwrap();
+    let ticks = decode::<GreeksThirdOrderTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1470,7 +1463,7 @@ fn quote_tick_decodes_legacy_six_field_shape_with_zero_fill() {
             dv_number(20_220_414),
         ])],
     };
-    let ticks = parse_quote_ticks(&table).unwrap();
+    let ticks = decode::<QuoteTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1521,7 +1514,7 @@ fn quote_tick_decodes_current_eleven_field_shape_unchanged() {
             dv_number(20_240_605),
         ])],
     };
-    let ticks = parse_quote_ticks(&table).unwrap();
+    let ticks = decode::<QuoteTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
 
@@ -1571,7 +1564,7 @@ fn a_null_quote_cell_decodes_as_absent_rather_than_as_code_zero() {
             dv_number(20_240_605),
         ])],
     };
-    let ticks = parse_quote_ticks(&table).unwrap();
+    let ticks = decode::<QuoteTick>(&table).unwrap();
     let t = &ticks[0];
 
     assert!(!t.has_bid_exchange, "a null exchange cell is absent");
@@ -1596,7 +1589,7 @@ fn parse_calendar_days_v3_errors_on_invalid_date_text() {
         data_table: vec![row_of(vec![dv_text("not-a-date"), dv_text("open")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "not-a-date".into(),
         }
@@ -1614,7 +1607,7 @@ fn parse_option_contracts_v3_errors_on_unknown_right_text() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_text("Q")])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: "Q".into(),
@@ -1629,7 +1622,7 @@ fn parse_calendar_days_v3_errors_on_unknown_type_text() {
         data_table: vec![row_of(vec![dv_number(20_260_413), dv_text("partial")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "calendar.type",
             raw: "partial".into(),
@@ -1647,7 +1640,7 @@ fn parse_calendar_days_v3_errors_on_null_type_cell() {
         data_table: vec![row_of(vec![dv_number(20_260_413), dv_null()])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Text",
@@ -1667,7 +1660,7 @@ fn parse_calendar_days_v3_errors_on_invalid_open_time_text() {
         ])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidTime {
             raw: "invalid".into(),
         }
@@ -1681,7 +1674,7 @@ fn parse_option_contracts_v3_errors_on_invalid_expiration_text() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_text("not-a-date")])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "not-a-date".into(),
         }
@@ -1696,7 +1689,7 @@ fn parse_option_contracts_v3_errors_on_invalid_expiration_text() {
 fn row_date_rejects_number_feb_30() {
     let row = row_of(vec![dv_number(20_260_230)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate {
             raw: "20260230".into(),
         })
@@ -1707,7 +1700,7 @@ fn row_date_rejects_number_feb_30() {
 fn row_date_rejects_number_month_13() {
     let row = row_of(vec![dv_number(20_261_301)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate {
             raw: "20261301".into(),
         })
@@ -1719,7 +1712,7 @@ fn row_date_accepts_number_real_leap_day() {
     // 2024 is a leap year — Feb 29 is real and must round-trip through
     // the validator unchanged.
     let row = row_of(vec![dv_number(20_240_229)]);
-    assert_eq!(row_date(&row, 0).unwrap(), Some(20_240_229));
+    assert_eq!(row_date(&cells(&row), 0).unwrap(), Some(20_240_229));
 }
 
 #[test]
@@ -1727,7 +1720,7 @@ fn row_date_rejects_number_feb_29_non_leap() {
     // 2025 % 4 != 0 — Feb 29 is calendar-impossible.
     let row = row_of(vec![dv_number(20_250_229)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate {
             raw: "20250229".into(),
         })
@@ -1740,7 +1733,7 @@ fn row_date_rejects_number_zero() {
     // timestamp arithmetic — `is_valid_yyyymmdd(0)` is false.
     let row = row_of(vec![dv_number(0)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate { raw: "0".into() })
     );
 }
@@ -1749,7 +1742,7 @@ fn row_date_rejects_number_zero() {
 fn row_date_accepts_real_date_unchanged() {
     // Sanity: a real Gregorian date round-trips with no error.
     let row = row_of(vec![dv_number(20_260_413)]);
-    assert_eq!(row_date(&row, 0).unwrap(), Some(20_260_413));
+    assert_eq!(row_date(&cells(&row), 0).unwrap(), Some(20_260_413));
 }
 
 #[test]
@@ -1759,7 +1752,7 @@ fn parse_option_contracts_v3_rejects_numeric_expiration_feb_30() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(20_260_230)])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20260230".into(),
         }
@@ -1773,7 +1766,7 @@ fn parse_option_contracts_v3_rejects_numeric_expiration_month_13() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(20_261_301)])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20261301".into(),
         }
@@ -1788,7 +1781,7 @@ fn parse_option_contracts_v3_accepts_numeric_expiration_real_date() {
         headers: vec!["root".into(), "expiration".into()],
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(20_240_229)])],
     };
-    let contracts = parse_option_contracts_v3(&table).unwrap();
+    let contracts = decode::<OptionContract>(&table).unwrap();
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts[0].expiration, 20_240_229);
 }
@@ -1800,7 +1793,7 @@ fn parse_calendar_days_v3_rejects_numeric_date_feb_30() {
         data_table: vec![row_of(vec![dv_number(20_260_230), dv_text("open")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20260230".into(),
         }
@@ -1814,7 +1807,7 @@ fn parse_calendar_days_v3_rejects_numeric_date_month_13() {
         data_table: vec![row_of(vec![dv_number(20_261_301), dv_text("open")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20261301".into(),
         }
@@ -1827,7 +1820,7 @@ fn parse_calendar_days_v3_accepts_numeric_date_real_leap_day() {
         headers: vec!["date".into(), "type".into()],
         data_table: vec![row_of(vec![dv_number(20_240_229), dv_text("open")])],
     };
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     assert_eq!(days[0].date, 20_240_229);
 }
@@ -1851,7 +1844,7 @@ fn parse_trade_ticks_rejects_numeric_expiration_feb_30() {
         ])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20260230".into(),
         }
@@ -1875,7 +1868,7 @@ fn parse_quote_ticks_rejects_numeric_expiration_month_13() {
         ])],
     };
     assert_eq!(
-        parse_quote_ticks(&table).unwrap_err(),
+        decode::<QuoteTick>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20261301".into(),
         }
@@ -1892,7 +1885,7 @@ fn parse_eod_ticks_accepts_numeric_expiration_real_leap_day() {
             dv_number(20_240_229),
         ])],
     };
-    let ticks = parse_eod_ticks(&table).unwrap();
+    let ticks = decode::<EodTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     assert_eq!(ticks[0].expiration, 20_240_229);
 }
@@ -1916,7 +1909,7 @@ fn parse_greeks_all_ticks_rejects_numeric_expiration_non_leap_feb_29() {
         ])],
     };
     assert_eq!(
-        parse_greeks_all_ticks(&table).unwrap_err(),
+        decode::<GreeksAllTick>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "20250229".into(),
         }
@@ -1937,7 +1930,7 @@ fn parse_trade_ticks_rejects_unknown_right_text() {
         ])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: "STRADDLE".into(),
@@ -1954,7 +1947,7 @@ fn row_date_rejects_number_overflowing_i32_low_bits_look_valid() {
     // 4_315_207_525 == (1 << 32) + 20_240_229.
     let row = row_of(vec![dv_number(4_315_207_525)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate {
             raw: "4315207525".into(),
         })
@@ -1965,7 +1958,7 @@ fn row_date_rejects_number_overflowing_i32_low_bits_look_valid() {
 fn row_date_rejects_number_i64_max() {
     let row = row_of(vec![dv_number(i64::MAX)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate {
             raw: i64::MAX.to_string(),
         })
@@ -1976,7 +1969,7 @@ fn row_date_rejects_number_i64_max() {
 fn row_date_rejects_negative_one() {
     let row = row_of(vec![dv_number(-1)]);
     assert_eq!(
-        row_date(&row, 0),
+        row_date(&cells(&row), 0),
         Err(DecodeError::InvalidDate { raw: "-1".into() })
     );
 }
@@ -1992,7 +1985,7 @@ fn parse_option_contracts_v3_rejects_numeric_expiration_overflowing_i32() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(2_147_483_648)])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "2147483648".into(),
         }
@@ -2012,7 +2005,7 @@ fn parse_trade_ticks_rejects_numeric_expiration_overflowing_i32() {
         ])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "4315207525".into(),
         }
@@ -2030,7 +2023,7 @@ fn parse_eod_ticks_rejects_numeric_date_overflowing_i32() {
         ])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: i64::MAX.to_string(),
         }
@@ -2044,7 +2037,7 @@ fn parse_calendar_days_v3_rejects_numeric_date_overflowing_i32() {
         data_table: vec![row_of(vec![dv_number(4_315_207_525), dv_text("open")])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidDate {
             raw: "4315207525".into(),
         }
@@ -2063,7 +2056,7 @@ fn parse_option_contracts_v3_rejects_numeric_right_81() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(81)])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: "81".into(),
@@ -2078,7 +2071,7 @@ fn parse_option_contracts_v3_rejects_numeric_right_zero() {
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(0)])],
     };
     assert_eq!(
-        parse_option_contracts_v3(&table).unwrap_err(),
+        decode::<OptionContract>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: "0".into(),
@@ -2093,7 +2086,7 @@ fn parse_option_contracts_v3_accepts_numeric_right_call_byte() {
         headers: vec!["root".into(), "right".into()],
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(67)])],
     };
-    let contracts = parse_option_contracts_v3(&table).unwrap();
+    let contracts = decode::<OptionContract>(&table).unwrap();
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts[0].right, 'C');
 }
@@ -2105,7 +2098,7 @@ fn parse_option_contracts_v3_accepts_numeric_right_put_byte() {
         headers: vec!["root".into(), "right".into()],
         data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(80)])],
     };
-    let contracts = parse_option_contracts_v3(&table).unwrap();
+    let contracts = decode::<OptionContract>(&table).unwrap();
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts[0].right, 'P');
 }
@@ -2121,7 +2114,7 @@ fn parse_trade_ticks_rejects_numeric_right_81() {
         ])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: "81".into(),
@@ -2146,7 +2139,7 @@ fn parse_quote_ticks_rejects_numeric_right_overflowing_i32() {
         ])],
     };
     assert_eq!(
-        parse_quote_ticks(&table).unwrap_err(),
+        decode::<QuoteTick>(&table).unwrap_err(),
         DecodeError::UnknownEnumVariant {
             field: "right",
             raw: i64::MAX.to_string(),
@@ -2164,7 +2157,7 @@ fn row_number_rejects_int64_above_i32_range() {
     // 4_294_967_296 == (1 << 32).
     let row = row_of(vec![dv_number(4_294_967_296)]);
     assert_eq!(
-        row_number(&row, 0),
+        row_number(&cells(&row), 0),
         Err(DecodeError::NumericOverflow {
             raw: "4294967296".into(),
         })
@@ -2175,7 +2168,7 @@ fn row_number_rejects_int64_above_i32_range() {
 fn row_number_rejects_int64_max() {
     let row = row_of(vec![dv_number(i64::MAX)]);
     assert_eq!(
-        row_number(&row, 0),
+        row_number(&cells(&row), 0),
         Err(DecodeError::NumericOverflow {
             raw: i64::MAX.to_string(),
         })
@@ -2185,15 +2178,15 @@ fn row_number_rejects_int64_max() {
 #[test]
 fn row_number_accepts_value_inside_i32_range() {
     let row = row_of(vec![dv_number(34_200_000)]);
-    assert_eq!(row_number(&row, 0).unwrap(), Some(34_200_000));
+    assert_eq!(row_number(&cells(&row), 0).unwrap(), Some(34_200_000));
 }
 
 #[test]
 fn row_number_accepts_i32_max_and_min() {
     let max_row = row_of(vec![dv_number(i64::from(i32::MAX))]);
-    assert_eq!(row_number(&max_row, 0).unwrap(), Some(i32::MAX));
+    assert_eq!(row_number(&cells(&max_row), 0).unwrap(), Some(i32::MAX));
     let min_row = row_of(vec![dv_number(i64::from(i32::MIN))]);
-    assert_eq!(row_number(&min_row, 0).unwrap(), Some(i32::MIN));
+    assert_eq!(row_number(&cells(&min_row), 0).unwrap(), Some(i32::MIN));
 }
 
 #[test]
@@ -2204,7 +2197,7 @@ fn parse_trade_ticks_rejects_overflowing_ms_of_day() {
         data_table: vec![row_of(vec![dv_number(4_329_167_296), dv_price(15_000, 10)])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::NumericOverflow {
             raw: "4329167296".into(),
         }
@@ -2222,7 +2215,7 @@ fn parse_trade_ticks_rejects_overflowing_sequence() {
         ])],
     };
     assert_eq!(
-        parse_trade_ticks(&table).unwrap_err(),
+        decode::<TradeTick>(&table).unwrap_err(),
         DecodeError::NumericOverflow {
             raw: i64::MAX.to_string(),
         }
@@ -2246,7 +2239,7 @@ fn parse_quote_ticks_rejects_overflowing_bid_size() {
         ])],
     };
     assert_eq!(
-        parse_quote_ticks(&table).unwrap_err(),
+        decode::<QuoteTick>(&table).unwrap_err(),
         DecodeError::NumericOverflow {
             raw: "1000000000000".into(),
         }
@@ -2260,7 +2253,7 @@ fn parse_eod_ticks_rejects_overflowing_numeric_field() {
         data_table: vec![row_of(vec![dv_number(4_329_167_296), dv_number(15_000)])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::NumericOverflow {
             raw: "4329167296".into(),
         }
@@ -2287,7 +2280,7 @@ fn parse_trade_ticks_smoke_with_in_range_integers() {
             dv_number(20_240_301),
         ])],
     };
-    let ticks = parse_trade_ticks(&table).unwrap();
+    let ticks = decode::<TradeTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
     assert_eq!(t.ms_of_day, 34_200_000);
@@ -2308,7 +2301,7 @@ fn parse_calendar_days_v3_rejects_numeric_type_99() {
         data_table: vec![row_of(vec![dv_number(20_260_413), dv_number(99)])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Text",
@@ -2324,7 +2317,7 @@ fn parse_calendar_days_v3_rejects_numeric_type_i64_max() {
         data_table: vec![row_of(vec![dv_number(20_260_413), dv_number(i64::MAX)])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::TypeMismatch {
             column: 1,
             expected: "Text",
@@ -2345,7 +2338,7 @@ fn parse_calendar_days_v3_rejects_numeric_open_past_day_end() {
         ])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidTime {
             raw: "86400001".into(),
         }
@@ -2363,7 +2356,7 @@ fn parse_calendar_days_v3_rejects_numeric_open_negative() {
         ])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::InvalidTime { raw: "-1".into() }
     );
 }
@@ -2380,7 +2373,7 @@ fn parse_calendar_days_v3_rejects_numeric_close_overflowing_i32() {
         ])],
     };
     assert_eq!(
-        parse_calendar_days_v3(&table).unwrap_err(),
+        decode::<CalendarDay>(&table).unwrap_err(),
         DecodeError::NumericOverflow {
             raw: i64::MAX.to_string(),
         }
@@ -2398,7 +2391,7 @@ fn parse_calendar_days_v3_accepts_numeric_open_at_session_start() {
             dv_number(34_200_000),
         ])],
     };
-    let days = parse_calendar_days_v3(&table).unwrap();
+    let days = decode::<CalendarDay>(&table).unwrap();
     assert_eq!(days.len(), 1);
     assert_eq!(days[0].open_time, 34_200_000);
 }
@@ -2414,7 +2407,7 @@ fn parse_eod_ticks_rejects_price_type_above_max() {
         data_table: vec![row_of(vec![dv_number(0), dv_price(100, 20)])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 20 },
     );
 }
@@ -2426,7 +2419,7 @@ fn parse_eod_ticks_rejects_price_type_21() {
         data_table: vec![row_of(vec![dv_number(0), dv_price(250, 21)])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::InvalidPriceType { raw: 21 },
     );
 }
@@ -2438,7 +2431,7 @@ fn parse_eod_ticks_rejects_negative_price_type() {
         data_table: vec![row_of(vec![dv_number(0), dv_price(99, -1)])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::InvalidPriceType { raw: -1 },
     );
 }
@@ -2450,7 +2443,7 @@ fn parse_eod_ticks_rejects_price_type_i32_max() {
         data_table: vec![row_of(vec![dv_number(0), dv_price(1, i32::MAX)])],
     };
     assert_eq!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::InvalidPriceType { raw: i32::MAX },
     );
 }
@@ -2479,7 +2472,7 @@ fn parse_eod_ticks_smoke_with_in_range_price_type() {
             dv_price(15_300, 10),
         ])],
     };
-    let ticks = parse_eod_ticks(&table).unwrap();
+    let ticks = decode::<EodTick>(&table).unwrap();
     assert_eq!(ticks.len(), 1);
     let t = &ticks[0];
     assert!((t.open - 15_000.0).abs() < 1e-10);
@@ -2500,10 +2493,54 @@ fn parse_eod_ticks_rejects_rows_missing_created_header() {
         data_table: vec![row_of(vec![dv_price(15_000, 10)])],
     };
     assert!(matches!(
-        parse_eod_ticks(&table).unwrap_err(),
+        decode::<EodTick>(&table).unwrap_err(),
         DecodeError::MissingRequiredHeader {
             header: "created",
             ..
         }
     ));
+}
+
+#[test]
+fn parse_eod_handles_empty_table() {
+    let table = proto::DataTable {
+        headers: vec!["ms_of_day".into(), "open".into(), "date".into()],
+        data_table: vec![],
+    };
+    let ticks = decode::<EodTick>(&table).unwrap();
+    assert!(ticks.is_empty());
+}
+
+#[test]
+fn parse_eod_handles_number_typed_columns() {
+    let table = proto::DataTable {
+        headers: vec![
+            "created".into(),
+            "open".into(),
+            "close".into(),
+            "date".into(),
+        ],
+        data_table: vec![proto::DataValueList {
+            values: vec![
+                proto::DataValue {
+                    data_type: Some(proto::data_value::DataType::Number(34200000)),
+                },
+                proto::DataValue {
+                    data_type: Some(proto::data_value::DataType::Number(15000)),
+                },
+                proto::DataValue {
+                    data_type: Some(proto::data_value::DataType::Number(15100)),
+                },
+                proto::DataValue {
+                    data_type: Some(proto::data_value::DataType::Number(20240301)),
+                },
+            ],
+        }],
+    };
+    let ticks = decode::<EodTick>(&table).unwrap();
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks[0].created_ms_of_day, 34200000);
+    assert!((ticks[0].open - 15000.0).abs() < 1e-10);
+    assert!((ticks[0].close - 15100.0).abs() < 1e-10);
+    assert_eq!(ticks[0].date, 20240301);
 }

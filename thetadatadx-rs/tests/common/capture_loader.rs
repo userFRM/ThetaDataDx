@@ -68,6 +68,31 @@ pub fn load_response_data(endpoint: &str) -> proto::ResponseData {
     }
 }
 
+/// Decode `table` as a request decodes a response that carries it as its one
+/// chunk, through `decode` (`decode::decode_response::<T>`).
+pub fn decode_table<T>(
+    table: &proto::DataTable,
+    decode: impl FnOnce(Vec<proto::ResponseData>) -> Result<thetadatadx::Ticks<T>, thetadatadx::Error>,
+) -> Result<Vec<T>, decode::DecodeError> {
+    let compressed_data = table.encode_to_vec();
+    let response = proto::ResponseData {
+        compression_description: Some(proto::CompressionDescription {
+            algo: proto::CompressionAlgo::None as i32,
+            level: 0,
+        }),
+        original_size: i32::try_from(compressed_data.len()).expect("small table"),
+        compressed_data,
+    };
+    match decode(vec![response]) {
+        Ok(ticks) => Ok(ticks.into_vec()),
+        Err(thetadatadx::Error::Decode {
+            source: Some(source),
+            ..
+        }) => Err(*source.downcast().expect("a cell error")),
+        Err(err) => panic!("not a cell error: {err:?}"),
+    }
+}
+
 /// Load a capture fixture and run the production decode pipeline
 /// (`decode::decode_data_table`) to produce the columnar `DataTable`
 /// the per-parser regression suites assert against. Composes

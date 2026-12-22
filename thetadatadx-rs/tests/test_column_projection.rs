@@ -26,7 +26,7 @@ use thetadatadx::{
 
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
-use capture_loader::load_data_table;
+use capture_loader::{decode_table, load_data_table};
 
 /// Present-column set for a decoded table, computed from its headers via
 /// the tick type's generated `WireColumns` impl (the same alias-aware
@@ -61,8 +61,11 @@ fn polars_columns(df: &polars::prelude::DataFrame) -> Vec<String> {
 fn stock_trade_quote_projects_out_flags_and_contract_id() {
     let table = load_data_table("stock_history_trade_quote");
     let present = presence_of::<TradeQuoteTick>(&table);
-    let ticks: Vec<TradeQuoteTick> =
-        decode::parse_trade_quote_ticks(&table).expect("parse_trade_quote_ticks");
+    let ticks: Vec<TradeQuoteTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<TradeQuoteTick>,
+    )
+    .expect("parse_trade_quote_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);
@@ -108,7 +111,9 @@ fn stock_trade_quote_projects_out_flags_and_contract_id() {
 fn option_trade_keeps_contract_id_drops_flags() {
     let table = load_data_table("option_history_trade");
     let present = presence_of::<TradeTick>(&table);
-    let ticks: Vec<TradeTick> = decode::parse_trade_ticks(&table).expect("parse_trade_ticks");
+    let ticks: Vec<TradeTick> =
+        decode_table(&table, thetadatadx::decode::decode_response::<TradeTick>)
+            .expect("parse_trade_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);
@@ -137,8 +142,11 @@ fn option_trade_keeps_contract_id_drops_flags() {
 fn option_trade_quote_keeps_contract_id() {
     let table = load_data_table("option_history_trade_quote");
     let present = presence_of::<TradeQuoteTick>(&table);
-    let ticks: Vec<TradeQuoteTick> =
-        decode::parse_trade_quote_ticks(&table).expect("parse_trade_quote_ticks");
+    let ticks: Vec<TradeQuoteTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<TradeQuoteTick>,
+    )
+    .expect("parse_trade_quote_ticks");
 
     let cols = arrow_columns(&ticks.as_slice().to_arrow_projected(&present).unwrap());
     for cid in ["expiration", "strike", "right"] {
@@ -190,7 +198,9 @@ fn symbol_column(batch: &arrow_array::RecordBatch) -> Option<Vec<String>> {
 fn option_trade_broadcasts_symbol_as_leading_column() {
     let table = load_data_table("option_history_trade");
     let present = presence_with_symbol::<TradeTick>(&table);
-    let ticks: Vec<TradeTick> = decode::parse_trade_ticks(&table).expect("parse_trade_ticks");
+    let ticks: Vec<TradeTick> =
+        decode_table(&table, thetadatadx::decode::decode_response::<TradeTick>)
+            .expect("parse_trade_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);
@@ -222,8 +232,11 @@ fn option_trade_broadcasts_symbol_as_leading_column() {
 fn option_trade_quote_broadcasts_symbol() {
     let table = load_data_table("option_history_trade_quote");
     let present = presence_with_symbol::<TradeQuoteTick>(&table);
-    let ticks: Vec<TradeQuoteTick> =
-        decode::parse_trade_quote_ticks(&table).expect("parse_trade_quote_ticks");
+    let ticks: Vec<TradeQuoteTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<TradeQuoteTick>,
+    )
+    .expect("parse_trade_quote_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);
@@ -381,8 +394,11 @@ fn single_symbol_snapshot_still_broadcasts_constant() {
 fn stock_trade_quote_has_no_symbol_column() {
     let table = load_data_table("stock_history_trade_quote");
     let present = presence_with_symbol::<TradeQuoteTick>(&table);
-    let ticks: Vec<TradeQuoteTick> =
-        decode::parse_trade_quote_ticks(&table).expect("parse_trade_quote_ticks");
+    let ticks: Vec<TradeQuoteTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<TradeQuoteTick>,
+    )
+    .expect("parse_trade_quote_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     assert!(
@@ -401,7 +417,8 @@ fn stock_trade_quote_has_no_symbol_column() {
 fn stock_eod_projects_out_contract_id() {
     let table = load_data_table("stock_history_eod");
     let present = presence_of::<EodTick>(&table);
-    let ticks: Vec<EodTick> = decode::parse_eod_ticks(&table).expect("parse_eod_ticks");
+    let ticks: Vec<EodTick> = decode_table(&table, thetadatadx::decode::decode_response::<EodTick>)
+        .expect("parse_eod_ticks");
 
     let batch = ticks.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);
@@ -561,7 +578,8 @@ fn calendar_open_today_projects_v3_fields_from_fixture() {
     let table = load_data_table("calendar_open_today");
     let present = presence_of::<CalendarDay>(&table);
     let days: Vec<CalendarDay> =
-        decode::parse_calendar_days_v3(&table).expect("parse_calendar_days_v3");
+        decode_table(&table, thetadatadx::decode::decode_response::<CalendarDay>)
+            .expect("parse_calendar_days_v3");
 
     let batch = days.as_slice().to_arrow_projected(&present).unwrap();
     let cols = arrow_columns(&batch);

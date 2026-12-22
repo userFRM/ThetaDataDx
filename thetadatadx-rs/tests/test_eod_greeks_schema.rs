@@ -29,7 +29,7 @@ use thetadatadx::{GreeksEodTick, IndexPriceAtTimeTick};
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
 
-use capture_loader::{fixtures_dir, load_response_data as load_response};
+use capture_loader::{decode_table, fixtures_dir, load_response_data as load_response};
 
 fn load_meta(endpoint: &str) -> toml::Value {
     let path = fixtures_dir().join(format!("{endpoint}.meta.toml"));
@@ -109,8 +109,11 @@ fn decode_greeks_eod_carries_twelve_eod_columns_and_every_greek() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<GreeksEodTick> =
-        decode::parse_greeks_eod_ticks(&table).expect("parse_greeks_eod_ticks");
+    let ticks: Vec<GreeksEodTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<GreeksEodTick>,
+    )
+    .expect("parse_greeks_eod_ticks");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");
@@ -207,8 +210,11 @@ fn decode_index_at_time_price_carries_seven_trade_side_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<IndexPriceAtTimeTick> =
-        decode::parse_index_price_at_time_ticks(&table).expect("parse_index_price_at_time_ticks");
+    let ticks: Vec<IndexPriceAtTimeTick> = decode_table(
+        &table,
+        thetadatadx::decode::decode_response::<IndexPriceAtTimeTick>,
+    )
+    .expect("parse_index_price_at_time_ticks");
     assert_eq!(ticks.len(), table.data_table.len(), "parser dropped rows");
 
     let first = ticks.first().expect("non-empty");

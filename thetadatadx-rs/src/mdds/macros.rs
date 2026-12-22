@@ -903,7 +903,6 @@ macro_rules! parsed_endpoint {
         grpc: $grpc:ident;
         request: $req:ident;
         query: $query:ident { $($field:ident : $val:expr),* $(,)? };
-        parse: $parser:expr;
         item: $item:ty;
         $(dates: $($date_arg:ident),+ ;)?
         optional { $($opt_name:ident : $opt_ty:ident [$($opt_default:literal)?]),* $(,)? }
@@ -1054,7 +1053,6 @@ macro_rules! parsed_endpoint {
                         stringify!($name),
                         self.deadline,
                         self.query(),
-                        $parser,
                         &mut move |ticks| Box::pin(std::future::ready(handler(ticks))),
                     )
                     .await
@@ -1119,7 +1117,6 @@ macro_rules! parsed_endpoint {
                         stringify!($name),
                         self.deadline,
                         self.query(),
-                        $parser,
                         &mut move |ticks| Box::pin(handler(ticks)),
                     )
                     .await
@@ -1154,7 +1151,7 @@ macro_rules! parsed_endpoint {
                 Box::pin(async move {
                     $($($crate::mdds::validate::validate_date(&self.$date_arg, stringify!($date_arg))?;)+)?
                     self.client
-                        .fetch_ticks(stringify!($name), self.deadline, self.query(), $parser)
+                        .fetch_ticks(stringify!($name), self.deadline, self.query())
                         .await
                 })
             }
@@ -1189,7 +1186,6 @@ macro_rules! stream_endpoint {
         builder $builder_name:ident;
         fn $name:ident( $($req_arg:ident : $req_kind:tt),* ) -> $item:ty;
         query: $query:ident { $($field:ident : $val:expr),* $(,)? };
-        parse: $parser:expr;
         $(dates: $($date_arg:ident),+ ;)?
         optional { $($opt_name:ident : $opt_ty:ident [$($opt_default:literal)?]),* $(,)? }
     ) => {
@@ -1300,7 +1296,6 @@ macro_rules! stream_endpoint {
                         stringify!($name),
                         self.deadline,
                         self.query(),
-                        $parser,
                         &mut move |ticks| {
                             handler(&ticks);
                             Box::pin(std::future::ready(std::ops::ControlFlow::Continue(())))
