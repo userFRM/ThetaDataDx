@@ -938,10 +938,13 @@ pub(crate) async fn collect_stream_table(
 /// is ever built as a proto table, so a multi-million-row pull costs one
 /// chunk's bytes at a time plus its typed rows.
 ///
-/// Chunk semantics are exactly [`collect_stream_table`]'s: first-chunk
-/// header capture, mid-stream header-drift rejection, first-chunk-header
-/// backfill for a chunk that carries none, and "empty stream is a valid
-/// empty band". On top of those it folds the `root` (symbol) column
+/// Chunk semantics are [`collect_stream_table`]'s: first-chunk header
+/// capture, mid-stream header-drift rejection, first-chunk-header backfill
+/// for a chunk that carries none, and "empty stream is a valid empty band".
+/// A chunk's rows decode under the headers known when it lands, so rows
+/// that arrive before any chunk carried headers fail as a missing header
+/// rather than taking a later chunk's, as the sharded and streamed paths
+/// always did. On top of those it folds the `root` (symbol) column
 /// chunk by chunk ([`super::shard::RootColumn`]), so the frame's presence
 /// and symbol come out identical to a whole-table `root_symbol` pass
 /// without a second pass over the rows.
@@ -1013,7 +1016,8 @@ impl ChunkSchema {
     ///
     /// [`decode::DecodeError::ChunkHeaderDrift`] when the chunk carries
     /// headers other than the schema's, so its rows are never read under the
-    /// wrong names.
+    /// wrong names; a protobuf error instead when that chunk also holds a
+    /// malformed row.
     fn headers(&mut self, table: &WireTable<'_>) -> Result<Vec<&str>, Error> {
         let chunk_index = self.chunk_index;
         self.chunk_index += 1;
@@ -1026,6 +1030,11 @@ impl ChunkSchema {
                 .copied()
                 .eq(self.headers.iter().map(String::as_str))
         {
+            // A malformed row fails the chunk as protobuf first, as when the
+            // chunk was decoded whole before its headers were compared.
+            if let Some(err) = table.malformed_row(0) {
+                return Err(err);
+            }
             return Err(decode::DecodeError::ChunkHeaderDrift {
                 chunk_index,
                 first: self.headers.join(","),
@@ -1503,6 +1512,29 @@ mod streaming_decode_contract {
             ),
             "drift source must be ChunkHeaderDrift at chunk_index 1, got {src:?}"
         );
+
+        // A drifting chunk that also holds a malformed row fails as
+        // protobuf, as it did when the chunk was decoded whole before its
+        // headers were compared.
+        let mut bytes = prost::Message::encode_to_vec(&proto::DataTable {
+            headers: vec!["ticker".into(), "n".into()],
+            data_table: vec![],
+        });
+        // A row whose one cell claims five bytes the row does not hold.
+        bytes.extend_from_slice(&[0x12, 0x02, 0x0a, 0x05]);
+        let err = collect
+            .fold_chunk(&WireTable::parse(&bytes).expect("the top level reads"))
+            .expect_err("a malformed row must fail the chunk");
+        assert!(
+            matches!(
+                err,
+                Error::Decode {
+                    kind: crate::error::DecodeErrorKind::Protobuf(_),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -1529,10 +1561,9 @@ mod streaming_decode_contract {
     fn max_message_size_ceiling_enforced_per_chunk() {
         // A hostile peer that sets `original_size = i32::MAX` on a
         // single chunk inside a streaming response cannot bypass the
-        // ceiling — the per-chunk decode rejects it BEFORE allocation.
-        // The `max_message_size` clamp applies on every chunk the
-        // streaming primitive routes through, not just on the buffered
-        // `collect_stream` path.
+        // ceiling: the per-chunk decompression rejects it before
+        // allocating. Every path, typed or table, decompresses each chunk
+        // through `decompress_chunk`, where the clamp lives.
         let hostile = proto::ResponseData {
             compression_description: Some(proto::CompressionDescription {
                 algo: proto::CompressionAlgo::Zstd as i32,

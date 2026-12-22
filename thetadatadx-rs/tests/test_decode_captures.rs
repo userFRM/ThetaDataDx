@@ -28,7 +28,9 @@ use thetadatadx::{
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
 
-use capture_loader::{decode_table, fixtures_dir, load_response_data as load_response};
+use capture_loader::{
+    decode_capture, decode_table, fixtures_dir, load_response_data as load_response,
+};
 
 /// Load the sibling `<endpoint>.meta.toml` into a flat TOML value map.
 fn load_meta(endpoint: &str) -> toml::Value {
@@ -141,8 +143,8 @@ fn decode_captures_stock_history_trade_quote() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeQuoteTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeQuoteTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeQuoteTick>,
     )
     .expect("TradeQuoteTick rows decode");
@@ -188,8 +190,8 @@ fn decode_captures_option_history_trade_quote() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeQuoteTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeQuoteTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeQuoteTick>,
     )
     .expect("TradeQuoteTick rows decode");
@@ -230,8 +232,9 @@ fn decode_captures_stock_history_eod() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<EodTick> = decode_table(&table, thetadatadx::decode::decode_response::<EodTick>)
-        .expect("EodTick rows decode");
+    let ticks: Vec<EodTick> =
+        decode_capture(endpoint, thetadatadx::decode::decode_response::<EodTick>)
+            .expect("EodTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
     let first = ticks.first().unwrap();
@@ -263,8 +266,8 @@ fn decode_captures_option_history_greeks_all() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<GreeksAllTick> = decode_table(
-        &table,
+    let ticks: Vec<GreeksAllTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<GreeksAllTick>,
     )
     .expect("GreeksAllTick rows decode");
@@ -326,7 +329,7 @@ fn decode_captures_option_history_trade() {
     assert_row_count(&meta, table.data_table.len());
 
     let ticks: Vec<TradeTick> =
-        decode_table(&table, thetadatadx::decode::decode_response::<TradeTick>)
+        decode_capture(endpoint, thetadatadx::decode::decode_response::<TradeTick>)
             .expect("TradeTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
@@ -366,7 +369,7 @@ fn decode_captures_option_snapshot_ohlc() {
     assert_row_count(&meta, table.data_table.len());
 
     let ticks: Vec<OhlcTick> =
-        decode_table(&table, thetadatadx::decode::decode_response::<OhlcTick>)
+        decode_capture(endpoint, thetadatadx::decode::decode_response::<OhlcTick>)
             .expect("OhlcTick rows decode");
     assert_eq!(ticks.len(), table.data_table.len());
 
@@ -404,9 +407,11 @@ fn decode_captures_calendar_open_today() {
     assert_row_count(&meta, table.data_table.len());
 
     // Calendar uses the hand-written v3 parser, not a generated tick parser.
-    let days: Vec<CalendarDay> =
-        decode_table(&table, thetadatadx::decode::decode_response::<CalendarDay>)
-            .expect("CalendarDay rows decode");
+    let days: Vec<CalendarDay> = decode_capture(
+        endpoint,
+        thetadatadx::decode::decode_response::<CalendarDay>,
+    )
+    .expect("CalendarDay rows decode");
     assert_eq!(days.len(), table.data_table.len());
 
     let first = days.first().unwrap();
@@ -507,7 +512,7 @@ fn decode_captures_corporate_action_split() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let rows: Vec<Split> = decode_table(&table, thetadatadx::decode::decode_response::<Split>)
+    let rows: Vec<Split> = decode_capture(endpoint, thetadatadx::decode::decode_response::<Split>)
         .expect("Split rows decode");
     assert_eq!(rows.len(), table.data_table.len());
 

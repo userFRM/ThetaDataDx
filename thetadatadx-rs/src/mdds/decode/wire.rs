@@ -94,10 +94,21 @@ impl<'a> WireTable<'a> {
             match tag {
                 1 => table.headers.push(text(wire_type, &mut buf)?),
                 2 => table.rows.push(message(wire_type, &mut buf)?),
-                _ => skip(wire_type, tag, &mut buf)?,
+                _ => skip(wire_type, tag, &mut buf, RECURSION_LIMIT)?,
             }
         }
         Ok(table)
+    }
+
+    /// The error of the first row from `from` on that is not a well-formed
+    /// row message: the error prost raised for the whole chunk before any of
+    /// its cells could fail.
+    #[cold]
+    pub(crate) fn malformed_row(&self, from: usize) -> Option<Error> {
+        let mut cells = Vec::new();
+        self.rows[from..]
+            .iter()
+            .find_map(|row| read_row(row, &mut cells).err())
     }
 }
 
@@ -109,7 +120,7 @@ pub(crate) fn read_row<'a>(mut buf: &'a [u8], cells: &mut Vec<Cell<'a>>) -> Resu
         if tag == 1 {
             cells.push(read_value(message(wire_type, &mut buf)?)?);
         } else {
-            skip(wire_type, tag, &mut buf)?;
+            skip(wire_type, tag, &mut buf, RECURSION_LIMIT - 1)?;
         }
     }
     Ok(())
@@ -136,7 +147,7 @@ fn read_value(mut buf: &[u8]) -> Result<Cell<'_>, Error> {
                     match tag {
                         1 => value = varint(wire_type, &mut price)? as i32,
                         2 => price_type = varint(wire_type, &mut price)? as i32,
-                        _ => skip(wire_type, tag, &mut price)?,
+                        _ => skip(wire_type, tag, &mut price, RECURSION_LIMIT - 3)?,
                     }
                 }
                 Cell::Price { value, price_type }
@@ -155,7 +166,7 @@ fn read_value(mut buf: &[u8]) -> Result<Cell<'_>, Error> {
                         2 => {
                             varint(wire_type, &mut timestamp)?;
                         }
-                        _ => skip(wire_type, tag, &mut timestamp)?,
+                        _ => skip(wire_type, tag, &mut timestamp, RECURSION_LIMIT - 3)?,
                     }
                 }
                 Cell::Timestamp { epoch_ms }
@@ -166,7 +177,7 @@ fn read_value(mut buf: &[u8]) -> Result<Cell<'_>, Error> {
             }
             6 => Cell::Boolean(varint(wire_type, &mut buf)? != 0),
             _ => {
-                skip(wire_type, tag, &mut buf)?;
+                skip(wire_type, tag, &mut buf, RECURSION_LIMIT - 2)?;
                 cell
             }
         };
@@ -197,8 +208,40 @@ fn text<'a>(wire_type: WireType, buf: &mut &'a [u8]) -> Result<&'a str, Error> {
         .map_err(|_| malformed("invalid string value: data is not UTF-8 encoded"))
 }
 
-fn skip(wire_type: WireType, tag: u32, buf: &mut &[u8]) -> Result<(), Error> {
+/// prost's nesting budget for a message it decodes (`prost::RECURSION_LIMIT`,
+/// which is private); each nested message has one level less, so a row reads
+/// with one less than its table, a cell two less, a price or timestamp three.
+const RECURSION_LIMIT: u32 = 100;
+
+/// Skip an unknown field as prost does, with `budget` levels of nesting left
+/// for a group's own fields.
+fn skip(wire_type: WireType, tag: u32, buf: &mut &[u8], budget: u32) -> Result<(), Error> {
+    if wire_type == WireType::StartGroup {
+        return skip_group(tag, buf, budget);
+    }
     prost::encoding::skip_field(wire_type, tag, buf, DecodeContext::default()).map_err(protobuf)
+}
+
+/// Skip a group's fields up to its end. prost keeps the nesting budget inside
+/// its decode context, which cannot be built at a lower level from outside
+/// the crate, so the group is walked here; protobuf 3 senders never write
+/// one.
+#[cold]
+fn skip_group(tag: u32, buf: &mut &[u8], budget: u32) -> Result<(), Error> {
+    loop {
+        let (inner_tag, inner_wire_type) = decode_key(buf).map_err(protobuf)?;
+        if inner_wire_type == WireType::EndGroup {
+            return if inner_tag == tag {
+                Ok(())
+            } else {
+                Err(malformed("unexpected end group tag"))
+            };
+        }
+        if budget <= 1 {
+            return Err(malformed("recursion limit reached"));
+        }
+        skip(inner_wire_type, inner_tag, buf, budget - 1)?;
+    }
 }
 
 fn protobuf(err: prost::DecodeError) -> Error {
@@ -283,12 +326,18 @@ mod tests {
     fn accepts_and_rejects_as_prost_does() {
         // DataTable { data_table: [DataValueList { values: [DataValue { .. }] }] }
         // around one `DataValue` body.
+        fn field(key: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![key];
+            prost::encoding::encode_varint(body.len() as u64, &mut out);
+            out.extend_from_slice(body);
+            out
+        }
         fn wrap(value: &[u8]) -> Vec<u8> {
-            let mut row = vec![0x0a, u8::try_from(value.len()).unwrap()];
-            row.extend_from_slice(value);
-            let mut table = vec![0x12, u8::try_from(row.len()).unwrap()];
-            table.extend_from_slice(&row);
-            table
+            field(0x12, &field(0x0a, value))
+        }
+        // `depth` unknown groups of the field `start` opens, each inside the last.
+        fn nested_groups(start: u8, depth: usize) -> Vec<u8> {
+            [vec![start; depth], vec![start + 1; depth]].concat()
         }
         let cases: &[(&str, Vec<u8>)] = &[
             (
@@ -326,6 +375,18 @@ mod tests {
             ("truncated varint", wrap(&[0x10, 0xff])),
             ("tag zero", wrap(&[0x00, 0x01])),
             ("unmatched end group", wrap(&[0x3c])),
+            (
+                "unknown groups at a row's nesting budget",
+                field(0x12, &nested_groups(0x13, 99)),
+            ),
+            (
+                "unknown groups past a row's nesting budget",
+                field(0x12, &nested_groups(0x13, 100)),
+            ),
+            (
+                "unknown groups past a price's nesting budget",
+                wrap(&field(0x1a, &nested_groups(0x1b, 98))),
+            ),
         ];
         for (name, bytes) in cases {
             let prost = proto::DataTable::decode(bytes.as_slice());

@@ -6,10 +6,10 @@
 //! chain-shaped rows whose symbol, expiration and right arrive as text.
 //!
 //! `in_place` decodes the chunks as a request does, from compressed bytes to
-//! typed rows. `data_table` only builds and drops the generic `DataTable` of
-//! each chunk, the step the request path no longer takes: before, a request
-//! paid it and then parsed the table. Criterion reports both as rows per
-//! second.
+//! typed rows. `data_table` decompresses each chunk and builds and drops its
+//! generic `DataTable`, as a request did before parsing the table into typed
+//! rows, so it is a floor under the old decode's cost rather than all of it.
+//! Criterion reports both as rows per second.
 //!
 //! Run: `cargo bench -p thetadatadx-rs --features __internal --bench decode_throughput`
 

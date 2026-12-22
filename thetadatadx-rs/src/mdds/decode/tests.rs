@@ -2484,10 +2484,63 @@ fn parse_eod_ticks_smoke_with_in_range_price_type() {
 }
 
 #[test]
+fn malformed_row_fails_the_chunk_before_an_earlier_decode_error() {
+    // Decoded whole first, a chunk with a malformed row failed as protobuf
+    // before any cell or header could fail; row-by-row decoding keeps that.
+    // Row 0 fails on its own (a text `ms_of_day`, or a missing header), and
+    // row 1's one cell claims five bytes the row does not hold.
+    let cases: [(&str, Vec<String>); 2] = [
+        (
+            "cell error",
+            vec!["ms_of_day".into(), "price".into(), "date".into()],
+        ),
+        ("layout error", vec!["unrelated".into()]),
+    ];
+    for (name, headers) in cases {
+        let mut bytes = prost::Message::encode_to_vec(&proto::DataTable {
+            headers,
+            data_table: vec![row_of(vec![
+                dv_text("x"),
+                dv_price(15_000, 10),
+                dv_number(20_240_301),
+            ])],
+        });
+        let first = WireTable::parse(&bytes).expect("the top level reads");
+        let err = decode_chunk::<TradeTick>(&first, &first.headers, None, &mut Vec::new())
+            .expect_err(name);
+        assert!(
+            !matches!(
+                err,
+                crate::error::Error::Decode {
+                    kind: crate::error::DecodeErrorKind::Protobuf(_),
+                    ..
+                }
+            ),
+            "{name}: row 0 alone must fail as a cell or layout error, got {err:?}"
+        );
+        bytes.extend_from_slice(&[0x12, 0x02, 0x0a, 0x05]);
+        let table = WireTable::parse(&bytes).expect("the top level reads");
+        let err = decode_chunk::<TradeTick>(&table, &table.headers, None, &mut Vec::new())
+            .expect_err(name);
+        assert!(
+            matches!(
+                err,
+                crate::error::Error::Decode {
+                    kind: crate::error::DecodeErrorKind::Protobuf(_),
+                    ..
+                }
+            ),
+            "{name}: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn parse_eod_ticks_rejects_rows_missing_created_header() {
     // A rows-present EOD response whose `created` header failed to resolve must
     // error like every other parser rather than return zero-seeded ticks. An
-    // empty response still returns Ok (see parse_eod_handles_empty_table).
+    // empty response still returns Ok (see
+    // `empty_response_without_required_header_still_returns_empty_vec`).
     let table = proto::DataTable {
         headers: vec!["open".into()],
         data_table: vec![row_of(vec![dv_price(15_000, 10)])],
@@ -2499,16 +2552,6 @@ fn parse_eod_ticks_rejects_rows_missing_created_header() {
             ..
         }
     ));
-}
-
-#[test]
-fn parse_eod_handles_empty_table() {
-    let table = proto::DataTable {
-        headers: vec!["ms_of_day".into(), "open".into(), "date".into()],
-        data_table: vec![],
-    };
-    let ticks = decode::<EodTick>(&table).unwrap();
-    assert!(ticks.is_empty());
 }
 
 #[test]

@@ -68,8 +68,32 @@ pub fn load_response_data(endpoint: &str) -> proto::ResponseData {
     }
 }
 
+/// Decode `responses` through `decode` (`decode::decode_response::<T>`),
+/// unwrapping a cell or layout error to its `DecodeError`.
+pub fn decode_responses<T>(
+    responses: Vec<proto::ResponseData>,
+    decode: impl FnOnce(Vec<proto::ResponseData>) -> Result<thetadatadx::Ticks<T>, thetadatadx::Error>,
+) -> Result<Vec<T>, decode::DecodeError> {
+    match decode(responses) {
+        Ok(ticks) => Ok(ticks.into_vec()),
+        Err(thetadatadx::Error::Decode {
+            source: Some(source),
+            ..
+        }) => Err(*source.downcast().expect("a cell error")),
+        Err(err) => panic!("not a cell error: {err:?}"),
+    }
+}
+
+/// Decode a capture fixture's recorded bytes as a request decodes them.
+pub fn decode_capture<T>(
+    endpoint: &str,
+    decode: impl FnOnce(Vec<proto::ResponseData>) -> Result<thetadatadx::Ticks<T>, thetadatadx::Error>,
+) -> Result<Vec<T>, decode::DecodeError> {
+    decode_responses(vec![load_response_data(endpoint)], decode)
+}
+
 /// Decode `table` as a request decodes a response that carries it as its one
-/// chunk, through `decode` (`decode::decode_response::<T>`).
+/// chunk, for a table a test builds or edits.
 pub fn decode_table<T>(
     table: &proto::DataTable,
     decode: impl FnOnce(Vec<proto::ResponseData>) -> Result<thetadatadx::Ticks<T>, thetadatadx::Error>,
@@ -83,14 +107,7 @@ pub fn decode_table<T>(
         original_size: i32::try_from(compressed_data.len()).expect("small table"),
         compressed_data,
     };
-    match decode(vec![response]) {
-        Ok(ticks) => Ok(ticks.into_vec()),
-        Err(thetadatadx::Error::Decode {
-            source: Some(source),
-            ..
-        }) => Err(*source.downcast().expect("a cell error")),
-        Err(err) => panic!("not a cell error: {err:?}"),
-    }
+    decode_responses(vec![response], decode)
 }
 
 /// Load a capture fixture and run the production decode pipeline

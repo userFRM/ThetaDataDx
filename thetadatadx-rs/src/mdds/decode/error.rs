@@ -34,7 +34,9 @@ pub enum DecodeError {
         header: &'static str,
         /// Resolved wire column index.
         column: usize,
-        /// Zero-based row index within the decoded `DataTable`.
+        /// Zero-based index of the row among those the call had decoded:
+        /// within the response for a buffered call, within its band for a
+        /// sharded one, and within the chunk for a streamed one.
         row: usize,
         /// Accept-set the schema declares for this column.
         expected: &'static str,

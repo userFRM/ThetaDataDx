@@ -527,7 +527,7 @@ pub(crate) fn row_implied_vol_source(
 }
 
 // The tick decoders, expanded from the tick table: one row decoder per type,
-// its public table parser, and its wire-column presence and chain sort key.
+// and its wire-column presence and chain sort key.
 //
 // An empty response (a holiday, a symbol with no activity) decodes to no rows.
 // Otherwise the layout is resolved once, and a required header missing from it

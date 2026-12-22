@@ -26,7 +26,7 @@ use thetadatadx::{
 #[path = "common/capture_loader.rs"]
 mod capture_loader;
 
-use capture_loader::{decode_table, fixtures_dir, load_response_data as load_response};
+use capture_loader::{decode_capture, fixtures_dir, load_response_data as load_response};
 
 fn load_meta(endpoint: &str) -> toml::Value {
     let path = fixtures_dir().join(format!("{endpoint}.meta.toml"));
@@ -109,8 +109,8 @@ fn decode_trade_greeks_all_carries_trade_columns_and_every_greek() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksAllTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeGreeksAllTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeGreeksAllTick>,
     )
     .expect("TradeGreeksAllTick rows decode");
@@ -197,8 +197,8 @@ fn decode_trade_greeks_first_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksFirstOrderTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeGreeksFirstOrderTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeGreeksFirstOrderTick>,
     )
     .expect("TradeGreeksFirstOrderTick rows decode");
@@ -256,8 +256,8 @@ fn decode_trade_greeks_second_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksSecondOrderTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeGreeksSecondOrderTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeGreeksSecondOrderTick>,
     )
     .expect("TradeGreeksSecondOrderTick rows decode");
@@ -305,8 +305,8 @@ fn decode_trade_greeks_third_order_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksThirdOrderTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeGreeksThirdOrderTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeGreeksThirdOrderTick>,
     )
     .expect("TradeGreeksThirdOrderTick rows decode");
@@ -354,8 +354,8 @@ fn decode_trade_greeks_implied_volatility_carries_trade_columns() {
     assert_headers(&meta, &table);
     assert_row_count(&meta, table.data_table.len());
 
-    let ticks: Vec<TradeGreeksImpliedVolatilityTick> = decode_table(
-        &table,
+    let ticks: Vec<TradeGreeksImpliedVolatilityTick> = decode_capture(
+        endpoint,
         thetadatadx::decode::decode_response::<TradeGreeksImpliedVolatilityTick>,
     )
     .expect("TradeGreeksImpliedVolatilityTick rows decode");

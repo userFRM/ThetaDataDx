@@ -1,4 +1,4 @@
-//! Typed ticks decoded row by row, from either source of cells.
+//! Typed ticks decoded row by row from a chunk's bytes.
 //!
 //! Every typed request decodes each chunk from its bytes as they arrived
 //! ([`decode_chunk`]), running the type's row decoder over each row's
@@ -18,8 +18,8 @@ pub trait DecodeRow: Sized {
     /// The wire position of each column the type reads.
     type Layout;
 
-    /// Resolve the layout from a response's headers, once per response.
-    /// `rows` is the response's row count, for the diagnostic.
+    /// Resolve the layout from a chunk's headers, once per chunk with rows.
+    /// `rows` is the chunk's row count, for the diagnostic.
     ///
     /// # Errors
     ///
@@ -27,7 +27,8 @@ pub trait DecodeRow: Sized {
     /// is absent.
     fn layout(headers: &[&str], rows: usize) -> Result<Self::Layout, DecodeError>;
 
-    /// Decode one row's cells. `row` is the row's index, for diagnostics.
+    /// Decode one row's cells. `row` is the row's index among the rows
+    /// decoded so far into the same output, for diagnostics.
     ///
     /// # Errors
     ///
@@ -67,7 +68,7 @@ pub(crate) fn decode_chunk<'a, T: DecodeRow>(
     let mut cells = Vec::new();
     let layout = match T::layout(headers, table.rows.len()) {
         Ok(layout) => layout,
-        Err(err) => return Err(reject(table, 0, err, &mut cells)),
+        Err(err) => return Err(reject(table, 0, err)),
     };
     out.reserve(table.rows.len());
     if root.is_some() {
@@ -77,7 +78,7 @@ pub(crate) fn decode_chunk<'a, T: DecodeRow>(
         read_row(row, &mut cells)?;
         match T::decode_row(&cells, &layout, out.len()) {
             Ok(tick) => out.push(tick),
-            Err(err) => return Err(reject(table, index + 1, err, &mut cells)),
+            Err(err) => return Err(reject(table, index + 1, err)),
         }
         if let Some(column) = root {
             roots.push(match cells.get(column) {
@@ -91,17 +92,8 @@ pub(crate) fn decode_chunk<'a, T: DecodeRow>(
 
 /// The error a chunk fails with once `err` was raised before row `from`:
 /// the first malformed row after it, or else `err`.
-#[cold]
-fn reject<'a>(
-    table: &WireTable<'a>,
-    from: usize,
-    err: DecodeError,
-    cells: &mut Vec<Cell<'a>>,
-) -> Error {
-    table.rows[from..]
-        .iter()
-        .find_map(|row| read_row(row, cells).err())
-        .unwrap_or_else(|| err.into())
+fn reject(table: &WireTable<'_>, from: usize, err: DecodeError) -> Error {
+    table.malformed_row(from).unwrap_or_else(|| err.into())
 }
 
 /// Re-shape a single-cell decode error with its column and row: a
