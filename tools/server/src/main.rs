@@ -36,6 +36,7 @@ use std::io::{IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 
+use axum::serve::ListenerExt as _;
 use clap::Parser;
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroizing;
@@ -414,15 +415,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%http_addr, "HTTP REST server starting");
     tracing::info!(%ws_addr, "WebSocket server starting");
 
+    // Without this, the last small write of a response waits for the client to
+    // acknowledge the one before it, which a client may put off for 40 ms.
+    let no_delay = |stream: &mut tokio::net::TcpStream| {
+        let _ = stream.set_nodelay(true);
+    };
+
     let shutdown_state = state.clone();
     let http_server = axum::serve(
-        tokio::net::TcpListener::bind(http_addr).await?,
+        tokio::net::TcpListener::bind(http_addr)
+            .await?
+            .tap_io(no_delay),
         http_app.into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal(shutdown_state.clone()));
 
     let ws_server = axum::serve(
-        tokio::net::TcpListener::bind(ws_addr).await?,
+        tokio::net::TcpListener::bind(ws_addr)
+            .await?
+            .tap_io(no_delay),
         ws_app.into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal(shutdown_state));
