@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 /// Stdlib `logging` numeric levels (mirrored from `logging.py`):
@@ -189,6 +189,11 @@ impl<S> Layer<S> for PythonLoggingLayer
 where
     S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
 {
+    /// The bridge forwards events only, so spans need not be recorded.
+    fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
+        !metadata.is_span()
+    }
+
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
         let target = meta.target();
@@ -344,6 +349,18 @@ mod tests {
             None,
             "a stale answer sends the caller back to Python"
         );
+    }
+
+    #[test]
+    fn the_bridge_enables_events_and_not_spans() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::Registry::default().with(PythonLoggingLayer);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(tracing::event_enabled!(Level::TRACE));
+            assert!(tracing::enabled!(Level::TRACE));
+            assert!(!tracing::span_enabled!(Level::ERROR));
+        });
     }
 
     #[test]
