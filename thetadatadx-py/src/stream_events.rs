@@ -25,14 +25,13 @@ use super::*;
 #[pyclass(module = "thetadatadx", frozen, skip_from_py_object)]
 #[derive(Clone)]
 pub(crate) struct ContractRef {
+    pub symbol: Arc<str>,
     #[pyo3(get)]
-    pub symbol: String,
-    #[pyo3(get)]
-    pub sec_type: String,
+    pub sec_type: &'static str,
     #[pyo3(get)]
     pub expiration: Option<i32>,
     #[pyo3(get)]
-    pub right: Option<String>,
+    pub right: Option<&'static str>,
     #[pyo3(get)]
     pub strike: Option<f64>,
     #[pyo3(get)]
@@ -41,6 +40,11 @@ pub(crate) struct ContractRef {
 
 #[pymethods]
 impl ContractRef {
+    #[getter]
+    fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "ContractRef(symbol={:?}, sec_type={:?}, expiration={:?}, right={:?}, strike={:?}, strike_thousandths={:?})",
@@ -61,10 +65,10 @@ impl ContractRef {
     /// the exact wire integer (a `$550.00` strike is `550000`).
     pub(crate) fn from_core(c: &fpss::protocol::Contract) -> Self {
         Self {
-            symbol: c.symbol.to_string(),
-            sec_type: c.sec_type.as_str().to_string(),
+            symbol: Arc::clone(&c.symbol),
+            sec_type: c.sec_type.as_str(),
             expiration: c.expiration,
-            right: c.right().map(|r| r.as_char().to_string()),
+            right: c.is_call.map(|call| if call { "C" } else { "P" }),
             strike: c.strike_dollars(),
             strike_thousandths: c.strike_thousandths,
         }
