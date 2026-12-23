@@ -356,9 +356,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         DirectConfig::from_file(config_path)?
     } else {
         let mut config = DirectConfig::production();
-        // A long-running process beside the user's other programs: back off
-        // when the stream is idle rather than hold a core.
-        config.streaming.wait_mode = WaitMode::Backoff;
+        // A long-running process beside the user's other programs: sleep
+        // briefly whenever no event is waiting rather than spin. A busy stream
+        // never pauses for the 2 ms `Backoff` needs before it rests, so it
+        // would hold a core.
+        config.streaming.wait_mode = WaitMode::Park;
+        config.streaming.park_interval_us = 200;
         if args.market_data_region == "stage" {
             config = config.with_market_data_environment(MarketDataEnvironment::Stage);
         }
