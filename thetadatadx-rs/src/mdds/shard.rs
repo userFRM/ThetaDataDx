@@ -1551,16 +1551,18 @@ struct ChainRun {
 /// `strike` — a more meaningful order than the wire comparator's
 /// encoding-first grouping, so the fallback is benign, not a regression.
 ///
-/// Peak memory is the typed bands plus the gathered output — the merged
-/// proto table (roughly an order of magnitude larger per row) is never
-/// materialized, and the sort touches descriptors instead of shuffling
-/// ~row-count proto cells.
+/// A band's rows are freed once the gather has copied its last run, so when
+/// the bands follow each other in the output, peak memory is the rows plus
+/// about one band; when they interleave (a calls/puts split, a chain split
+/// by date) it is up to twice the rows. The merged proto table (roughly an
+/// order of magnitude larger per row) is never materialized, and the sort
+/// touches descriptors instead of shuffling ~row-count proto cells.
 ///
 /// # Errors
 ///
 /// Returns a decode error when band headers disagree — the same schema
 /// contract `collect_stream` enforces across chunks of one stream.
-pub(crate) fn merge_typed_in_order<T>(bands: Vec<TypedBand<T>>) -> Result<Ticks<T>, Error>
+pub(crate) fn merge_typed_in_order<T>(mut bands: Vec<TypedBand<T>>) -> Result<Ticks<T>, Error>
 where
     T: ChainSortKey + WireColumns + Clone,
 {
@@ -1633,18 +1635,28 @@ where
         _ => std::cmp::Ordering::Equal,
     });
 
-    // Gather: one allocation, then run-sized copies in descriptor order.
-    let mut rows: Vec<T> = Vec::with_capacity(total_rows);
-    for run in &runs {
-        rows.extend_from_slice(&bands[run.band].rows[run.start..run.start + run.len]);
-    }
-
+    // Before the gather, which frees the bands this reads.
     let columns = response_columns(
         headers,
         &bands,
         runs.iter()
             .flat_map(|run| (run.start..run.start + run.len).map(|index| (run.band, index))),
     );
+
+    // Gather: one allocation, then run-sized copies in descriptor order,
+    // each band freed after its last run.
+    let mut runs_left = vec![0usize; bands.len()];
+    for run in &runs {
+        runs_left[run.band] += 1;
+    }
+    let mut rows: Vec<T> = Vec::with_capacity(total_rows);
+    for run in &runs {
+        rows.extend_from_slice(&bands[run.band].rows[run.start..run.start + run.len]);
+        runs_left[run.band] -= 1;
+        if runs_left[run.band] == 0 {
+            bands[run.band].rows = Vec::new();
+        }
+    }
     Ok(Ticks::new(rows, columns))
 }
 
