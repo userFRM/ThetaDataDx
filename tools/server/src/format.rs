@@ -23,7 +23,7 @@
 //! Every other body is flat, with the contract inline. Times are Eastern-time
 //! ISO strings, and each price is written at the precision of its cell.
 
-use std::fmt::Write as _;
+use std::io::Write as _;
 use std::ops::Range;
 
 use thetadatadx::decode::DecodeError;
@@ -396,9 +396,9 @@ enum Value<'a> {
     /// The vendor's text, escaped as the format needs.
     Text(&'a str),
     /// A date or a time: quoted in JSON, and never in need of escaping.
-    Time(&'a str),
+    Time(&'a [u8]),
     /// A number or a boolean, never quoted.
-    Number(&'a str),
+    Number(&'a [u8]),
 }
 
 /// Writes one response, in one format, from the vendor's table as its chunks
@@ -419,7 +419,7 @@ pub(crate) struct TableWriter {
     next_block: Vec<u8>,
     /// `json_legacy` only: each column so far, from its key to its last cell.
     legacy: Vec<Vec<u8>>,
-    scratch: String,
+    scratch: Vec<u8>,
 }
 
 impl TableWriter {
@@ -444,7 +444,7 @@ impl TableWriter {
             block: Vec::new(),
             next_block: Vec::new(),
             legacy: Vec::new(),
-            scratch: String::new(),
+            scratch: Vec::new(),
         }
     }
 
@@ -647,7 +647,7 @@ fn cell<'a>(
     column: Column,
     source: Source,
     request_symbol: &'a str,
-    scratch: &'a mut String,
+    scratch: &'a mut Vec<u8>,
 ) -> Result<Value<'a>, DecodeError> {
     let data = match source {
         Source::Request => return Ok(Value::Text(request_symbol)),
@@ -662,8 +662,8 @@ fn cell<'a>(
     scratch.clear();
     Ok(match data {
         None | Some(DataType::NullValue(_)) => match column.kind {
-            Kind::Count => Value::Number("0"),
-            Kind::Price => Value::Number("0.0"),
+            Kind::Count => Value::Number(b"0"),
+            Kind::Price => Value::Number(b"0.0"),
             Kind::Date | Kind::Value => Value::Null,
         },
         Some(DataType::Text(text))
@@ -675,14 +675,17 @@ fn cell<'a>(
             Value::Time(scratch)
         }
         Some(DataType::Text(text)) => Value::Text(text),
-        Some(DataType::Boolean(flag)) => Value::Number(if *flag { "true" } else { "false" }),
+        Some(DataType::Boolean(flag)) => Value::Number(if *flag { b"true" } else { b"false" }),
         Some(DataType::Number(number)) => match i32::try_from(*number) {
             Ok(day) if column.kind == Kind::Date && thetadatadx::time::is_valid_yyyymmdd(day) => {
                 push_date(scratch, day);
                 Value::Time(scratch)
             }
             _ => {
-                let _ = write!(scratch, "{number}");
+                if *number < 0 {
+                    scratch.push(b'-');
+                }
+                push_digits(scratch, number.unsigned_abs(), 1);
                 Value::Number(scratch)
             }
         },
@@ -691,7 +694,17 @@ fn cell<'a>(
                 .map_err(|_| DecodeError::InvalidPriceType { raw: cell.r#type })?;
             if cell.value == 0 && cell.r#type > 10 {
                 // Its digits would read `00.0`, which is not a number.
-                Value::Number("0.0")
+                Value::Number(b"0.0")
+            } else if (1..10).contains(&cell.r#type) {
+                if cell.value < 0 {
+                    scratch.push(b'-');
+                }
+                // One digit more than the decimals, so a price below one
+                // dollar keeps the zero before its point.
+                let decimals = (10 - cell.r#type) as usize;
+                push_digits(scratch, cell.value.unsigned_abs().into(), decimals + 1);
+                scratch.insert(scratch.len() - decimals, b'.');
+                Value::Number(scratch)
             } else {
                 let _ = write!(scratch, "{price}");
                 Value::Number(scratch)
@@ -708,14 +721,16 @@ fn cell<'a>(
                 let ms = thetadatadx::time::try_timestamp_to_ms_of_day(instant.epoch_ms)
                     .ok_or_else(out_of_range)?;
                 // The terminal always writes three digits of milliseconds.
-                let _ = write!(
-                    scratch,
-                    "T{:02}:{:02}:{:02}.{:03}",
-                    ms / 3_600_000,
-                    ms / 60_000 % 60,
-                    ms / 1_000 % 60,
-                    ms % 1_000
-                );
+                let ms = u64::from(ms.unsigned_abs());
+                for (mark, part, width) in [
+                    (b'T', ms / 3_600_000, 2),
+                    (b':', ms / 60_000 % 60, 2),
+                    (b':', ms / 1_000 % 60, 2),
+                    (b'.', ms % 1_000, 3),
+                ] {
+                    scratch.push(mark);
+                    push_digits(scratch, part, width);
+                }
             }
             Value::Time(scratch)
         }
@@ -723,14 +738,25 @@ fn cell<'a>(
 }
 
 /// Write a `YYYYMMDD` day as `YYYY-MM-DD`.
-fn push_date(out: &mut String, day: i32) {
-    let _ = write!(
-        out,
-        "{:04}-{:02}-{:02}",
-        day / 10_000,
-        day / 100 % 100,
-        day % 100
-    );
+fn push_date(out: &mut Vec<u8>, day: i32) {
+    let day = u64::from(day.unsigned_abs());
+    push_digits(out, day / 10_000, 4);
+    out.push(b'-');
+    push_digits(out, day / 100 % 100, 2);
+    out.push(b'-');
+    push_digits(out, day % 100, 2);
+}
+
+/// Write `number` in decimal, with zeros before it up to `width` digits.
+fn push_digits(out: &mut Vec<u8>, mut number: u64, width: usize) {
+    let mut digits = [b'0'; 20];
+    let mut start = digits.len();
+    while number > 0 {
+        start -= 1;
+        digits[start] += (number % 10) as u8;
+        number /= 10;
+    }
+    out.extend_from_slice(&digits[start.min(digits.len() - width)..]);
 }
 
 /// Write `columns` of `row` as one JSON object.
@@ -739,7 +765,7 @@ fn push_object<'c>(
     columns: impl IntoIterator<Item = &'c (Column, Source)>,
     row: &DataValueList,
     request_symbol: &str,
-    scratch: &mut String,
+    scratch: &mut Vec<u8>,
 ) -> Result<(), DecodeError> {
     out.push(b'{');
     for (i, &(column, source)) in columns.into_iter().enumerate() {
@@ -777,11 +803,10 @@ fn push_value(out: &mut Vec<u8>, format: ResponseFormat, value: Value<'_>) {
         }
         Value::Time(text) if json => {
             out.push(b'"');
-            out.extend_from_slice(text.as_bytes());
+            out.extend_from_slice(text);
             out.push(b'"');
         }
-        Value::Text(text) | Value::Time(text) | Value::Number(text) => {
-            out.extend_from_slice(text.as_bytes());
-        }
+        Value::Text(text) => out.extend_from_slice(text.as_bytes()),
+        Value::Time(text) | Value::Number(text) => out.extend_from_slice(text),
     }
 }
