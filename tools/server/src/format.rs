@@ -594,7 +594,7 @@ impl TableWriter {
     /// Append what closes the body once the last chunk is written: the end of
     /// the JSON envelope or of the HTML page, or the whole `json_legacy` body,
     /// whose columns cannot close before the last row.
-    pub(crate) fn finish(&self, out: &mut Vec<u8>) {
+    pub(crate) fn finish(&mut self, out: &mut Vec<u8>) {
         match self.format {
             ResponseFormat::Csv | ResponseFormat::Ndjson => {}
             ResponseFormat::Html if self.rows > 0 => out.extend_from_slice(HTML_END.as_bytes()),
@@ -604,11 +604,12 @@ impl TableWriter {
             ResponseFormat::Json => out.extend_from_slice(b"]}"),
             ResponseFormat::JsonLegacy => {
                 out.push(b'{');
-                for (i, column) in self.legacy.iter().enumerate() {
+                // Each column is freed once copied, so the body is not held twice.
+                for (i, column) in std::mem::take(&mut self.legacy).into_iter().enumerate() {
                     if i > 0 {
                         out.push(b',');
                     }
-                    out.extend_from_slice(column);
+                    out.extend_from_slice(&column);
                     out.push(b']');
                 }
                 out.push(b'}');
