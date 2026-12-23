@@ -199,7 +199,11 @@ fn row(
                 match cell(value)? {
                     Some(Cell::Text(text)) => {
                         out.push('"');
-                        out.push_str(&text.replace('"', "\"\""));
+                        if text.contains('"') {
+                            out.push_str(&text.replace('"', "\"\""));
+                        } else {
+                            out.push_str(text);
+                        }
                         out.push('"');
                     }
                     Some(Cell::Int(n)) => {
