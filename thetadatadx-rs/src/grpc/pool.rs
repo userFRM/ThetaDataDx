@@ -25,7 +25,7 @@
 
 use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
@@ -71,6 +71,40 @@ impl PoolInner {
     }
 }
 
+/// The channels of a pool still to be opened.
+struct Opening {
+    pool: Weak<PoolInner>,
+    requests: Arc<Semaphore>,
+}
+
+impl Opening {
+    /// The next channel to open, or `None` when all have joined the pool or
+    /// the pool is gone.
+    fn next_channel(&self) -> Option<Channel> {
+        let pool = self.pool.upgrade()?;
+        (pool.opened() < pool.channels.len()).then(|| pool.channel(0).sibling())
+    }
+
+    /// Let `channel` into the pool, with a request permit of its own.
+    fn join(&self, channel: Channel) {
+        if let Some(pool) = self.pool.upgrade() {
+            pool.channels[pool.opened()].get_or_init(|| Arc::new(channel));
+            self.requests.add_permits(1);
+        }
+    }
+}
+
+impl Drop for Opening {
+    /// The runtime the client was connected on has ended with channels still
+    /// to open. They join unconnected, and each dials with its first request
+    /// on the runtime that makes it, like one whose connection has ended.
+    fn drop(&mut self) {
+        while let Some(channel) = self.next_channel() {
+            self.join(channel);
+        }
+    }
+}
+
 impl ChannelPool {
     /// Wrap a caller-supplied set of channels in a pool.
     ///
@@ -106,22 +140,18 @@ impl ChannelPool {
         channels.resize_with(size, OnceLock::new);
         let cursor = seeded_cursor(size);
         let inner = Arc::new(PoolInner { channels, cursor });
-        let pool = Arc::downgrade(&inner);
+        let opening = Opening {
+            pool: Arc::downgrade(&inner),
+            requests,
+        };
         tokio::spawn(async move {
-            let mut idx = 1;
-            while idx < size {
-                let Some(channel) = pool.upgrade().map(|pool| pool.channel(0).sibling()) else {
-                    return;
-                };
+            while let Some(channel) = opening.next_channel() {
                 if let Err(e) = channel.open().await {
-                    tracing::warn!(error = %e, open = idx, size, "opening a market-data channel failed, will retry");
+                    tracing::warn!(error = %e, size, "opening a market-data channel failed, will retry");
                     tokio::time::sleep(REOPEN_PAUSE).await;
                     continue;
                 }
-                let Some(pool) = pool.upgrade() else { return };
-                pool.channels[idx].get_or_init(|| Arc::new(channel));
-                requests.add_permits(1);
-                idx += 1;
+                opening.join(channel);
             }
         });
         Self { inner }

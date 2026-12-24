@@ -350,7 +350,7 @@ impl MarketDataClient {
     /// proceeds as normal; an exhausted pool fails fast with
     /// [`Error::HandlerReentrancy`] instead of deadlocking the stream. A
     /// pool still opening its channels is about to add permits, so there
-    /// the call waits as long as a channel may take to open.
+    /// the call waits until it is open, for as long as one channel may take.
     /// Outside a handler this is the plain semaphore wait.
     pub(crate) async fn acquire_request_permit(
         &self,
@@ -360,9 +360,15 @@ impl MarketDataClient {
                 Ok(permit) => Ok(permit),
                 Err(tokio::sync::TryAcquireError::NoPermits) if self.channels.is_opening() => {
                     let limit = Duration::from_secs(self.config.market_data.connect_timeout_secs);
-                    match tokio::time::timeout(limit, self.request_semaphore.acquire()).await {
-                        Ok(Ok(permit)) => Ok(permit),
-                        _ => Err(Error::HandlerReentrancy),
+                    let opened = async {
+                        while self.channels.is_opening() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        Ok(permit) = self.request_semaphore.acquire() => Ok(permit),
+                        _ = tokio::time::timeout(limit, opened) => Err(Error::HandlerReentrancy),
                     }
                 }
                 Err(tokio::sync::TryAcquireError::NoPermits) => Err(Error::HandlerReentrancy),

@@ -1334,6 +1334,39 @@ async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
     );
 }
 
+/// A client outlives the runtime it was connected on: the channels that
+/// runtime did not get to open are there for the requests made on another.
+#[test]
+fn a_client_moved_to_another_runtime_keeps_its_width() {
+    const POOL: usize = 4;
+
+    let runtime = || tokio::runtime::Runtime::new().expect("runtime");
+    let servers = runtime();
+    let (port, mut accepted) = servers.block_on(spawn_counting_server());
+    let mut config = DirectConfig::production();
+    config.auth.nexus_url = servers.block_on(spawn_login_server("200 OK", accepted.clone()));
+    config.set_market_data_host("127.0.0.1");
+    config.market_data.port = port;
+    config.market_data.tls = false;
+    config.market_data.max_concurrent_requests = Some(POOL as u32);
+    let creds = Credentials::new("user@example.com", "password");
+
+    let client = runtime()
+        .block_on(MarketDataClient::connect(&creds, config))
+        .expect("connect");
+    runtime().block_on(async {
+        for _ in 0..POOL {
+            client.stock_list_symbols().await.expect("a request");
+        }
+        // The first connection ended with its runtime and is dialled again.
+        let all_open = accepted.wait_for(|&opened| opened > POOL);
+        tokio::time::timeout(Duration::from_secs(60), all_open)
+            .await
+            .expect("every channel must carry requests")
+            .expect("the server is running");
+    });
+}
+
 // ─── h2 protocol-level coverage: PING / WINDOW_UPDATE / MAX_CONCURRENT_STREAMS ──
 //
 // The three tests below exercise h2 control-frame paths the rest of
