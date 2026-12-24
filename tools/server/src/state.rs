@@ -4,17 +4,17 @@
 //! WebSocket channels, and shutdown plumbing. All fields are `Send + Sync`
 //! behind `Arc` so axum can cheaply clone state into each handler.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
+use axum::extract::ws::Utf8Bytes;
 use thetadatadx::{Client, MarketDataClient};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 
 /// Default per-client channel capacity. Matches the old `broadcast::channel(4096)`.
 ///
 /// At ~10k events/sec peak (market open), 4096 gives ~400ms of headroom
-/// before a slow WebSocket consumer starts dropping events.  Each slot is
-/// an `Arc<str>` (~16 bytes), so 4096 slots cost ~64KB per client.
+/// before a slow WebSocket consumer starts dropping events.
 ///
 /// An operator can override this with the `THETADATADX_WS_CLIENT_CAPACITY`
 /// env var (see [`ws_client_capacity`]) — a larger buffer trades memory for
@@ -39,11 +39,6 @@ fn ws_client_capacity_from(raw: Option<&str>) -> usize {
         .filter(|&n| n > 0)
         .unwrap_or(WS_CLIENT_CAPACITY)
 }
-
-/// Connected WS clients. Each gets its own bounded mpsc sender so the FPSS
-/// callback can fan out a single `Arc<str>` (serialized once) without cloning
-/// the JSON payload per client.
-pub type WsClients = Arc<RwLock<Vec<mpsc::Sender<Arc<str>>>>>;
 
 /// WebSocket option-`strike` wire encoding.
 ///
@@ -161,23 +156,17 @@ struct Inner {
     /// control events). Holds a [`FpssStatus`] discriminant.
     fpss_status: AtomicU8,
     /// Per-client channels: FPSS events -> WebSocket clients (zero-copy fan-out).
-    ws_clients: WsClients,
+    /// Never held across an await, so the event-dispatch thread and the
+    /// sessions share it.
+    ws_clients: RwLock<Vec<mpsc::Sender<Utf8Bytes>>>,
     /// Shutdown signal.
     shutdown: tokio::sync::Notify,
     /// The currently active WebSocket session (see [`WsSessionSlot`]).
     ws_session: WsSessionSlot,
-    /// Monotonic count of FPSS events dropped on the bounded
-    /// callback->broadcast handoff (see `ws::start_fpss_bridge`). Mirrors the
-    /// FPSS SDK's per-handle `dropped_events()` counter so operators can
-    /// scrape one number to detect WS-side back-pressure independent of the
-    /// SDK-side event ring overrun counter.
-    fpss_broadcast_dropped: AtomicU64,
     /// Per-client WS-send drops: a slow client whose bounded mpsc channel is
     /// full when [`AppState::broadcast_ws`] tries to fan an event to it.
-    /// Distinct from `fpss_broadcast_dropped` (the upstream callback->task
-    /// handoff): this counts the downstream client-delivery overrun and, like
-    /// the sibling, is rate-limited so one lagged client under a firehose
-    /// cannot flood stderr with a warning per event.
+    /// The warning it drives is rate-limited, so one lagged client under a
+    /// firehose cannot flood stderr with a warning per event.
     ws_client_dropped: AtomicU64,
     /// WebSocket option-`strike` wire encoding (see [`StrikeFormat`]).
     strike_format: StrikeFormat,
@@ -195,10 +184,9 @@ impl AppState {
                 client,
                 mdds_connected: AtomicBool::new(true),
                 fpss_status: AtomicU8::new(FpssStatus::Disconnected.as_u8()),
-                ws_clients: Arc::new(RwLock::new(Vec::new())),
+                ws_clients: RwLock::new(Vec::new()),
                 shutdown: tokio::sync::Notify::new(),
                 ws_session: WsSessionSlot::default(),
-                fpss_broadcast_dropped: AtomicU64::new(0),
                 ws_client_dropped: AtomicU64::new(0),
                 strike_format,
             }),
@@ -208,17 +196,6 @@ impl AppState {
     /// The WebSocket option-`strike` wire encoding this server serves.
     pub fn strike_format(&self) -> StrikeFormat {
         self.inner.strike_format
-    }
-
-    /// Increment the FPSS broadcast-drop counter and return the post-increment
-    /// value. Called from the event-dispatch callback when the bounded
-    /// callback->broadcast channel rejects a `try_send` because the broadcast
-    /// task is lagging (back-pressure) or has exited (shutdown).
-    pub fn record_fpss_broadcast_drop(&self) -> u64 {
-        self.inner
-            .fpss_broadcast_dropped
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1)
     }
 
     /// Borrow the unified `Client` client.
@@ -261,43 +238,42 @@ impl AppState {
     }
 
     /// Register a new WS client, returning the receiver half of its channel.
-    pub async fn register_ws_client(&self) -> mpsc::Receiver<Arc<str>> {
+    pub fn register_ws_client(&self) -> mpsc::Receiver<Utf8Bytes> {
         let (tx, rx) = mpsc::channel(ws_client_capacity());
-        self.inner.ws_clients.write().await.push(tx);
+        self.clients_mut().push(tx);
         rx
     }
 
-    /// Fan out a JSON event to all connected WebSocket clients (zero-copy).
+    fn clients_mut(&self) -> std::sync::RwLockWriteGuard<'_, Vec<mpsc::Sender<Utf8Bytes>>> {
+        // No critical section can panic, so a poisoned lock holds a whole list.
+        self.inner
+            .ws_clients
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fan out an event's JSON, written by `write` only when a WebSocket client
+    /// is connected, to every connected client (zero-copy).
     ///
-    /// Each client receives an `Arc::clone` of the same backing string --
-    /// the JSON payload is serialized exactly once regardless of client count.
-    ///
-    /// Async because the broadcast task now runs inside `tokio::spawn`
-    /// (see `ws.rs`). Earlier revisions ran this from the FPSS event ring
-    /// `std::thread` and used `blocking_read`, which panics inside a
-    /// tokio runtime. Using `read().await` yields the executor while
-    /// waiting on the `RwLock`, matching the async context.
-    ///
-    /// If a per-client channel is full, that single slow client's event is
-    /// dropped and a rate-limited warning is logged (one per
-    /// [`WS_DROP_WARN_EVERY_N`] drops) -- the same backpressure semantics as
-    /// the old `broadcast::channel`'s `Lagged` behavior, without letting one
-    /// lagged client flood stderr under a firehose.
-    ///
-    /// If a per-client channel is `Closed` (the receiver side was dropped
-    /// because the WS handler exited), the dead sender is pruned inline --
-    /// we re-acquire the lock in write mode and `retain` on `!is_closed()`
-    /// before returning. This keeps the client list tight on a bursty
-    /// disconnect storm instead of waiting for the next
-    /// `cleanup_ws_clients()` at connection-close time, and prevents the
-    /// `try_send` hot path from revisiting the same dead sender on every
-    /// subsequent broadcast.
-    pub async fn broadcast_ws(&self, event: Arc<str>) {
+    /// Called on the event-dispatch thread, so it never blocks: a client whose
+    /// channel is full loses the event and the server logs a rate-limited
+    /// warning (one per [`WS_DROP_WARN_EVERY_N`] drops); a closed client is
+    /// pruned.
+    pub fn broadcast_ws(&self, write: impl FnOnce() -> Option<String>) {
         let mut saw_closed = false;
         {
-            let clients = self.inner.ws_clients.read().await;
+            let clients = self
+                .inner
+                .ws_clients
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if clients.is_empty() {
+                return;
+            }
+            let Some(json) = write() else { return };
+            let event = Utf8Bytes::from(json);
             for tx in clients.iter() {
-                match tx.try_send(Arc::clone(&event)) {
+                match tx.try_send(event.clone()) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(_)) => {
                         let dropped = self
@@ -320,21 +296,13 @@ impl AppState {
             }
         }
         if saw_closed {
-            self.inner
-                .ws_clients
-                .write()
-                .await
-                .retain(|tx| !tx.is_closed());
+            self.cleanup_ws_clients();
         }
     }
 
     /// Remove senders whose receivers have been dropped (client disconnected).
-    pub async fn cleanup_ws_clients(&self) {
-        self.inner
-            .ws_clients
-            .write()
-            .await
-            .retain(|tx| !tx.is_closed());
+    pub fn cleanup_ws_clients(&self) {
+        self.clients_mut().retain(|tx| !tx.is_closed());
     }
 
     /// Begin a WebSocket session, atomically replacing any active one.

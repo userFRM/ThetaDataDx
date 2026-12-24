@@ -1,9 +1,9 @@
 //! Per-connection WebSocket session: main loop and response helper.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -24,15 +24,17 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Multiplexes four event sources in `tokio::select!`:
 /// 1. Session close signal (a newer client replaced this session)
 ///    -> send a Close frame and exit
-/// 2. Heartbeat tick (1s) -> send STATUS
-/// 3. Per-client mpsc events -> forward to client (zero-copy `Arc<str>`)
+/// 2. Heartbeat tick (1s) -> send STATUS, and log the events the stream's
+///    ring dropped since the last
+/// 3. Per-client mpsc events -> forward to client (zero-copy)
 /// 4. Client messages -> process subscription commands
 pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     // Beginning the session fires the close signal of any session that
     // was already active: one client at a time, the newest.
     let close_signal = state.begin_ws_session();
-    let mut ws_rx: mpsc::Receiver<Arc<str>> = state.register_ws_client().await;
+    let mut ws_rx: mpsc::Receiver<Utf8Bytes> = state.register_ws_client();
     let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+    let mut ring_dropped = state.client().stream().dropped_event_count();
 
     tracing::debug!("WebSocket client connected");
 
@@ -51,13 +53,16 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
             }
 
             _ = heartbeat.tick() => {
-                let status = state.fpss_status();
-                let msg = sonic_rs::json!({
-                    "header": {
-                        "type": "STATUS",
-                        "status": status
-                    }
-                });
+                let dropped = state.client().stream().dropped_event_count();
+                if dropped > ring_dropped {
+                    tracing::warn!(
+                        dropped = dropped - ring_dropped,
+                        dropped_total = dropped,
+                        "stream event ring full, events dropped"
+                    );
+                    ring_dropped = dropped;
+                }
+                let msg = super::format::heartbeat(state.fpss_status());
                 // Never send an empty WS frame when serialization fails --
                 // downstream clients have no way to distinguish an empty
                 // string from a valid heartbeat and will silently drop it.
@@ -79,7 +84,7 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
             event = ws_rx.recv() => {
                 match event {
                     Some(event_json) => {
-                        if socket.send(Message::Text(event_json.to_string().into())).await.is_err() {
+                        if socket.send(Message::Text(event_json)).await.is_err() {
                             break;
                         }
                     }
@@ -119,7 +124,7 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     // Close the receiver so the sender side sees is_closed() = true.
     ws_rx.close();
     // Clean up our entry from the client list.
-    state.cleanup_ws_clients().await;
+    state.cleanup_ws_clients();
     // Clears the active-session slot only if this session still owns it —
     // a replaced session exiting late must not evict its replacement.
     state.end_ws_session(&close_signal);
@@ -131,7 +136,7 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
 /// Never sends an empty WS frame on serialization failure -- logs the
 /// error instead. The socket is left open so the client can retry the
 /// command.
-pub(super) async fn send_response(socket: &mut WebSocket, resp: &sonic_rs::Value, ctx: &str) {
+pub(super) async fn send_response(socket: &mut WebSocket, resp: &impl Serialize, ctx: &str) {
     match sonic_rs::to_string(resp) {
         Ok(s) => {
             let _ = socket.send(Message::Text(s.into())).await;

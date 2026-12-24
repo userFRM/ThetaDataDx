@@ -25,7 +25,6 @@
 
 mod bars;
 mod broadcast;
-mod contract_map;
 mod format;
 mod session;
 mod subscribe;

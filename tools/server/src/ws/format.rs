@@ -1,29 +1,43 @@
 //! JSON payload shaping for outgoing WebSocket frames.
+//!
+//! Every message is written from typed values, so its keys come out in the
+//! order the terminal writes them: an object built as a `sonic_rs` value is a
+//! hash map with a random seed, whose key order can change from one message
+//! to the next.
 
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use thetadatadx::SecType;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
+use sonic_rs::format::{CompactFormatter, Formatter};
 use thetadatadx::fpss::protocol::Contract;
 use thetadatadx::fpss::{StreamControl, StreamData, StreamEvent};
+use thetadatadx::{SecType, StreamResponseType};
 
 use crate::state::StrikeFormat;
 
 /// Total events dropped because their JSON serialization failed.
 ///
-/// Distinct from the WS broadcast-channel drop counter — this counts
-/// the upstream "we built the JSON value but `to_string` returned `Err`"
-/// branch in [`fpss_event_to_ws_json`]. Without this counter a
-/// serialization failure returns `None` silently, so the operator
-/// cannot tell whether the WS feed is healthy + idle or quietly
-/// leaking events to a serialization bug.
+/// Distinct from the count of events a full client queue refused: this counts
+/// the upstream "the message could not be written" branch in
+/// [`fpss_event_to_ws_json`]. Without this counter a serialization failure
+/// returns `None` silently, so the operator cannot tell whether the WS feed
+/// is healthy + idle or quietly leaking events to a serialization bug.
 static JSON_SERIALIZE_FAILURES: AtomicU64 = AtomicU64::new(0);
 
-/// Wrap a `sonic_rs::to_string` call so a serialization failure logs
-/// (rate-limited at every 1024 failures) and bumps the public counter.
-/// Returns `None` exactly when `to_string` returned `Err`.
-fn try_serialize(msg: &sonic_rs::Value) -> Option<String> {
-    match sonic_rs::to_string(msg) {
-        Ok(s) => Some(s),
+/// Serialize `msg`; a failure logs (rate-limited at every 1024 failures),
+/// bumps the public counter and returns `None`.
+fn try_serialize(msg: &impl Serialize) -> Option<String> {
+    // Sized for an option quote, so the buffer does not grow while it is
+    // written.
+    let mut buf = Vec::with_capacity(512);
+    match msg.serialize(&mut sonic_rs::Serializer::with_formatter(
+        &mut buf,
+        JavaDoubleFormatter,
+    )) {
+        // The serializer writes UTF-8 only.
+        Ok(()) => String::from_utf8(buf).ok(),
         Err(e) => {
             let prev = JSON_SERIALIZE_FAILURES.fetch_add(1, Ordering::Relaxed);
             if prev.is_multiple_of(1024) {
@@ -31,7 +45,7 @@ fn try_serialize(msg: &sonic_rs::Value) -> Option<String> {
                     target: "thetadatadx_server::ws::format",
                     failure_count = prev + 1,
                     error = %e,
-                    "fpss_event_to_ws_json: sonic_rs::to_string failed; \
+                    "fpss_event_to_ws_json: serialization failed; \
                      event dropped from the WS broadcast feed",
                 );
             }
@@ -40,31 +54,123 @@ fn try_serialize(msg: &sonic_rs::Value) -> Option<String> {
     }
 }
 
-/// Convert an `StreamEvent` to the JVM terminal's WebSocket JSON format.
-///
-/// `peeked_contract` should be the `Arc<Contract>` carried on the event
-/// (see [`super::contract_map::lookup_event_contract`]). Passing it in
-/// keeps the broadcast task contract-aware without re-deriving the
-/// reference from the event on every serialisation.
-///
-/// `status` is the live terminal->FPSS connectivity (`CONNECTED` /
-/// `UNVERIFIED` / `DISCONNECTED` / `ERROR`, from
-/// [`crate::state::AppState::fpss_status`]). The terminal stamps it into the
-/// header of every frame, not just STATUS heartbeats, so it is threaded onto
-/// each frame built here.
-///
-/// `strike_format` selects the option-`strike` encoding on the contract
-/// envelope (see [`StrikeFormat`]).
+/// The header status of every message but the `STATUS` heartbeat. The
+/// terminal writes `CONNECTED` there whatever the connection's state: the
+/// heartbeat alone reports it.
+pub(super) const CONNECTED: &str = "CONNECTED";
+
+/// The `type` and `status` a message's header opens with.
+#[derive(Serialize)]
+struct Header {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    status: &'static str,
+}
+
+impl Header {
+    /// The header of every message but the `STATUS` heartbeat.
+    fn connected(kind: &'static str) -> Self {
+        Self {
+            kind,
+            status: CONNECTED,
+        }
+    }
+}
+
+/// A message that is its header alone.
+#[derive(Serialize)]
+struct HeaderOnly<H> {
+    header: H,
+}
+
+/// The `STATUS` heartbeat, the one message whose header reports the
+/// connection's state.
+pub(super) fn heartbeat(status: &'static str) -> impl Serialize {
+    HeaderOnly {
+        header: Header {
+            kind: "STATUS",
+            status,
+        },
+    }
+}
+
+/// The answer to request `req_id`, all of it in the header. `response` is
+/// written as its wire token, never the Rust variant name, as clients match
+/// on `SUBSCRIBED`, `ERROR`, `MAX_STREAMS_REACHED` and `INVALID_PERMS`.
+/// `error` is the server's own diagnostic for a refused request, which the
+/// terminal does not send: it comes last, and only when there is one.
+pub(super) fn build_req_response(
+    response: StreamResponseType,
+    req_id: i64,
+    error: Option<String>,
+) -> impl Serialize {
+    #[derive(Serialize)]
+    struct ReqResponseHeader {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        status: &'static str,
+        response: &'static str,
+        req_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    }
+    HeaderOnly {
+        header: ReqResponseHeader {
+            kind: "REQ_RESPONSE",
+            status: CONNECTED,
+            response: response.as_wire_str(),
+            req_id,
+            error,
+        },
+    }
+}
+
+/// The terminal's `STATE` message: the stream starting or stopping.
+fn state_json(state: &'static str) -> Option<String> {
+    #[derive(Serialize)]
+    struct StateHeader {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        status: &'static str,
+        state: &'static str,
+    }
+    try_serialize(&HeaderOnly {
+        header: StateHeader {
+            kind: "STATE",
+            status: CONNECTED,
+            state,
+        },
+    })
+}
+
+/// The terminal's WebSocket message for `event`, or `None` for an event the
+/// terminal sends nothing for. `strike_format` selects the encoding of an
+/// option's `strike` (see [`StrikeFormat`]).
 pub(super) fn fpss_event_to_ws_json(
     event: &StreamEvent,
-    peeked_contract: Option<&Contract>,
-    status: &str,
     strike_format: StrikeFormat,
 ) -> Option<String> {
     match event {
-        StreamEvent::Data(data) => {
-            let (event_type, body) = match data {
-                StreamData::Quote {
+        StreamEvent::Data(data) => match *data {
+            StreamData::Quote {
+                ref contract,
+                ms_of_day,
+                bid_size,
+                bid_exchange,
+                bid,
+                bid_condition,
+                ask_size,
+                ask_exchange,
+                ask,
+                ask_condition,
+                date,
+                ..
+            } => tick_json(&TickMessage {
+                kind: "QUOTE",
+                key: "quote",
+                contract,
+                strike_format,
+                body: QuoteBody {
                     ms_of_day,
                     bid_size,
                     bid_exchange,
@@ -75,55 +181,50 @@ pub(super) fn fpss_event_to_ws_json(
                     ask,
                     ask_condition,
                     date,
-                    ..
-                } => (
-                    "QUOTE",
-                    // Field set matches `EventSerializer.serializeQuote`
-                    // exactly. The terminal's quote frame carries no
-                    // `received_at_ns`; a strict client never sees it.
-                    sonic_rs::json!({
-                        "ms_of_day": ms_of_day,
-                        "bid_size": bid_size,
-                        "bid_exchange": bid_exchange,
-                        "bid": bid,
-                        "bid_condition": bid_condition,
-                        "ask_size": ask_size,
-                        "ask_exchange": ask_exchange,
-                        "ask": ask,
-                        "ask_condition": ask_condition,
-                        "date": date,
-                    }),
-                ),
-                StreamData::Trade {
+                },
+            }),
+            StreamData::Trade {
+                ref contract,
+                ms_of_day,
+                sequence,
+                condition,
+                size,
+                exchange,
+                price,
+                date,
+                ..
+            } => tick_json(&TickMessage {
+                kind: "TRADE",
+                key: "trade",
+                contract,
+                strike_format,
+                body: TradeBody {
                     ms_of_day,
                     sequence,
-                    condition,
                     size,
-                    exchange,
+                    condition,
                     price,
+                    exchange,
                     date,
-                    ..
-                } => (
-                    "TRADE",
-                    // Field set matches `EventSerializer.serializeTrade`
-                    // exactly: `ms_of_day, sequence, size, condition,
-                    // price, exchange, date`. The SDK-only extras carried
-                    // on the event but omitted from the wire frame are
-                    // just `contract` (the WS envelope identifies the
-                    // contract separately) and `received_at_ns`, so a
-                    // strict terminal WS client sees only the columns it
-                    // parses.
-                    sonic_rs::json!({
-                        "ms_of_day": ms_of_day,
-                        "sequence": sequence,
-                        "size": size,
-                        "condition": condition,
-                        "price": price,
-                        "exchange": exchange,
-                        "date": date,
-                    }),
-                ),
-                StreamData::Ohlcvc {
+                },
+            }),
+            StreamData::Ohlcvc {
+                ref contract,
+                ms_of_day,
+                open,
+                high,
+                low,
+                close,
+                volume,
+                count,
+                date,
+                ..
+            } => tick_json(&TickMessage {
+                kind: "OHLC",
+                key: "ohlc",
+                contract,
+                strike_format,
+                body: OhlcBody {
                     ms_of_day,
                     open,
                     high,
@@ -132,153 +233,76 @@ pub(super) fn fpss_event_to_ws_json(
                     volume,
                     count,
                     date,
-                    ..
-                } => (
-                    "OHLC",
-                    // Field set matches `EventSerializer.serializeOhlc`
-                    // exactly. No `received_at_ns` on the terminal's bar.
-                    sonic_rs::json!({
-                        "ms_of_day": ms_of_day,
-                        "open": open,
-                        "high": high,
-                        "low": low,
-                        "close": close,
-                        "volume": volume,
-                        "count": count,
-                        "date": date,
-                    }),
-                ),
-                StreamData::MarketValue {
-                    ms_of_day,
-                    market_bid,
-                    market_ask,
-                    market_price,
+                },
+            }),
+            StreamData::MarketValue {
+                ref contract,
+                ms_of_day,
+                market_bid,
+                market_ask,
+                market_price,
+                date,
+                ..
+            } => tick_json(&TickMessage {
+                kind: "MARKET_VALUE",
+                key: "market_value",
+                contract,
+                strike_format,
+                body: MarketValueBody {
                     date,
-                    ..
-                } => (
-                    "MARKET_VALUE",
-                    // Field set matches `EventSerializer.serializeMarketValue`
-                    // exactly. No `received_at_ns` on the terminal frame.
-                    sonic_rs::json!({
-                        "date": date,
-                        "ms_of_day": ms_of_day,
-                        "market_bid": market_bid,
-                        "market_ask": market_ask,
-                        "market_price": market_price,
-                    }),
-                ),
-                StreamData::IndexMarketValue {
                     ms_of_day,
+                    market_bid: Some(market_bid),
+                    market_ask: Some(market_ask),
                     market_price,
+                },
+            }),
+            // The terminal writes an index's market value under the same type
+            // as a contract's, without the bid and ask an index does not have:
+            // a type of its own would be one a strict client does not know.
+            StreamData::IndexMarketValue {
+                ref contract,
+                ms_of_day,
+                market_price,
+                date,
+                ..
+            } => tick_json(&TickMessage {
+                kind: "MARKET_VALUE",
+                key: "market_value",
+                contract,
+                strike_format,
+                body: MarketValueBody {
                     date,
-                    ..
-                } => (
-                    // The terminal serializes this under the SAME header type
-                    // as a per-contract market value. `serializeIndexMarketValue`
-                    // removes `market_bid` and `market_ask` from the payload
-                    // before writing it, because an index has no NBBO, and
-                    // leaves `date`, `ms_of_day` and `market_price`. Matching
-                    // that exactly: a strict terminal client reads the frame
-                    // by `header.type`, so a new type here would be a frame it
-                    // does not recognize.
-                    "MARKET_VALUE",
-                    sonic_rs::json!({
-                        "date": date,
-                        "ms_of_day": ms_of_day,
-                        "market_price": market_price,
-                    }),
-                ),
-                // The terminal's `EventSerializer` defines no open-interest
-                // WS frame: it serializes only STATUS / TRADE / QUOTE / OHLC
-                // / MARKET_VALUE / REQ_RESPONSE / STATE. Open-interest ticks
-                // therefore never become a WS frame here — emitting an
-                // `OPEN_INTEREST` frame would hand a strict terminal client
-                // a `header.type` it does not recognize. The data stays
-                // available on the REST / Arrow surfaces.
-                _ => return None,
-            };
+                    ms_of_day,
+                    market_bid: None,
+                    market_ask: None,
+                    market_price,
+                },
+            }),
+            // The terminal writes no open-interest message, so an open-interest
+            // tick sends none: a strict client never meets a type it does not
+            // know, and the data stays on the REST surface.
+            _ => None,
+        },
 
-            let mut msg_obj = sonic_rs::Object::new();
-            msg_obj.insert(
-                "header",
-                sonic_rs::json!({ "type": event_type, "status": status }),
-            );
-            match peeked_contract {
-                // A tick ahead of its contract assignment, or behind the
-                // STOP that cleared it. The terminal sends nothing for it.
-                Some(c) if c.sec_type == SecType::Unknown => return None,
-                Some(c) => {
-                    msg_obj.insert("contract", contract_to_json(c, strike_format));
-                }
-                None => {
-                    msg_obj.insert("contract", sonic_rs::json!({}));
-                }
-            }
-            let lc_type = event_type.to_ascii_lowercase();
-            msg_obj.insert(lc_type.as_str(), body);
-            let msg = sonic_rs::Value::from(msg_obj);
-            try_serialize(&msg)
-        }
-
-        StreamEvent::Control(ctrl) => match ctrl {
+        StreamEvent::Control(ctrl) => match *ctrl {
             StreamControl::ReqResponse { req_id, result } => {
-                // Publish the stream-verification token, never the Rust
-                // variant identifier: clients match on the documented
-                // vocabulary (`SUBSCRIBED` / `ERROR` / `MAX_STREAMS_REACHED`
-                // / `INVALID_PERMS`), which `as_wire_str` is the single
-                // source of. Shape mirrors `EventSerializer.serializeResponse`.
-                let msg = sonic_rs::json!({
-                    "header": {
-                        "type": "REQ_RESPONSE",
-                        "status": status,
-                        "response": result.as_wire_str(),
-                        "req_id": req_id,
-                    }
-                });
-                try_serialize(&msg)
+                try_serialize(&build_req_response(result, i64::from(req_id), None))
             }
-            // The terminal signals stream start/stop with a `STATE` frame
-            // (`EventSerializer.serializeState`), driven by the FPSS
-            // `START` (code 30) / `STOP` (code 32) lifecycle frames. The
-            // SDK decodes those same two frame codes to `MarketOpen` /
-            // `MarketClose`, so they map onto the terminal's STATE START /
-            // STOP — not a bespoke `STATUS:MARKET_OPEN` / `MARKET_CLOSE`,
-            // which is a `header.status` value the terminal never emits.
-            StreamControl::MarketOpen => {
-                let msg = sonic_rs::json!({
-                    "header": { "type": "STATE", "status": status, "state": "START" }
-                });
-                try_serialize(&msg)
-            }
-            StreamControl::MarketClose => {
-                let msg = sonic_rs::json!({
-                    "header": { "type": "STATE", "status": status, "state": "STOP" }
-                });
-                try_serialize(&msg)
-            }
-            StreamControl::Disconnected { .. } => {
-                // The terminal's heartbeat reports the connection state via
-                // a `STATUS` frame whose `status` is one of `CONNECTED` /
-                // `UNVERIFIED` / `DISCONNECTED` (`serializeStatus`). It
-                // carries no `reason` field, so the disconnect surfaces as a
-                // bare `STATUS:DISCONNECTED` here — the per-second heartbeat
-                // already reports the live state, and the extra `reason`
-                // token is an our-only field a strict terminal client never
-                // sees.
-                let msg = sonic_rs::json!({
-                    "header": { "type": "STATUS", "status": "DISCONNECTED" }
-                });
-                try_serialize(&msg)
-            }
+            // The streaming `START` (code 30) and `STOP` (code 32) frames, which
+            // the SDK decodes to `MarketOpen` and `MarketClose`, are the
+            // terminal's `STATE` message. The terminal has no `MARKET_OPEN` or
+            // `MARKET_CLOSE` status.
+            StreamControl::MarketOpen => state_json("START"),
+            StreamControl::MarketClose => state_json("STOP"),
+            // The heartbeat's message, ahead of the next heartbeat. It carries
+            // no `reason`, as no `STATUS` message of the terminal does.
+            StreamControl::Disconnected { .. } => try_serialize(&heartbeat("DISCONNECTED")),
             // `ContractAssigned` (the terminal carries the contract inline
             // on every tick frame, never as a standalone `CONTRACT` frame),
             // `ServerError` (no `header.type=ERROR` in the terminal's
             // serializer — errors surface as a `REQ_RESPONSE` with
             // `response=ERROR`), and every other control variant have no
-            // terminal WS frame, so they emit nothing. This keeps the
-            // emitted `header.type` set to exactly the terminal's:
-            // STATUS / TRADE / QUOTE / OHLC / MARKET_VALUE / REQ_RESPONSE /
-            // STATE.
+            // terminal WS frame, so they emit nothing.
             _ => None,
         },
 
@@ -286,50 +310,160 @@ pub(super) fn fpss_event_to_ws_json(
     }
 }
 
-/// Convert a `Contract` to the terminal's v3 WebSocket contract object.
-///
-/// Field set and key names mirror `EventSerializer.readContract` exactly
-/// so a client written against the terminal stream reads the contract
-/// envelope without a remap:
-///
-/// - `security_type` / `root` are always present (the terminal names the
-///   keys `security_type` and `root`, not `sec_type` / `symbol`).
-/// - `expiration` / `strike` / `right` are present only for options.
-/// - `strike` follows `strike_format`: `Terminal` emits the terminal's
-///   fixed-point integer in 1/10 of a cent (a `$140.00` strike serializes as
-///   `140000`), matching the streaming wire the JVM terminal emits;
-///   `Dollars` emits the dollar value (`140.0`), the SDK's convenience form.
-fn contract_to_json(c: &Contract, strike_format: StrikeFormat) -> sonic_rs::Value {
-    let mut obj = sonic_rs::Object::new();
-    obj.insert("security_type", sonic_rs::Value::from(c.sec_type.as_str()));
-    obj.insert("root", sonic_rs::Value::from(&*c.symbol));
-    if let Some(exp) = c.expiration {
-        obj.insert("expiration", sonic_rs::Value::from(exp));
-    }
-    match strike_format {
-        // `Terminal`: the 1/10-cent integer emitted verbatim (`140000`).
-        StrikeFormat::Terminal => {
-            if let Some(strike) = c.strike_thousandths {
-                obj.insert("strike", sonic_rs::Value::from(strike));
-            }
+/// Writes prices as the terminal does, with Java's `Double.toString`: plainly
+/// from 1e-3 up to 1e7, a whole price with `.0`, and in Java's scientific
+/// notation outside that range (`5.0E-4`, `1.2345678E7`).
+#[derive(Clone)]
+struct JavaDoubleFormatter;
+
+impl Formatter for JavaDoubleFormatter {
+    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        // Across this range sonic-rs writes the same shortest digits plainly.
+        if value == 0.0 || (1e-3..1e7).contains(&value.abs()) {
+            return CompactFormatter.write_f64(writer, value);
         }
-        // `Dollars`: the dollar value (`140.0`), the SDK's convenience form.
-        StrikeFormat::Dollars => {
-            if let Some(strike) = c.strike_dollars() {
-                obj.insert(
-                    "strike",
-                    sonic_rs::to_value(&strike).expect("f64 serializes"),
-                );
-            }
+        // `{:E}` writes Java's digits in Java's notation, but for a lone digit,
+        // which Java gives a fraction (`1E7` is Java's `1.0E7`). Their digits
+        // differ only where no price, at most ten digits, reaches: a tie
+        // between two 16- or 17-digit forms, and a subnormal.
+        let mut text = [0; 32];
+        let mut rest = &mut text[..];
+        write!(rest, "{value:E}")?;
+        let len = 32 - rest.len();
+        let text = &text[..len];
+        if text.contains(&b'.') {
+            return writer.write_all(text);
+        }
+        let (digit, exponent) = text.split_at(usize::from(value.is_sign_negative()) + 1);
+        writer.write_all(digit)?;
+        writer.write_all(b".0")?;
+        writer.write_all(exponent)
+    }
+}
+
+/// The terminal's message for a tick: the header, the
+/// contract, then the tick under its own key.
+struct TickMessage<'a, B> {
+    kind: &'static str,
+    key: &'static str,
+    contract: &'a Contract,
+    strike_format: StrikeFormat,
+    body: B,
+}
+
+impl<B: Serialize> Serialize for TickMessage<'_, B> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("header", &Header::connected(self.kind))?;
+        map.serialize_entry(
+            "contract",
+            &ContractJson::new(self.contract, self.strike_format),
+        )?;
+        map.serialize_entry(self.key, &self.body)?;
+        map.end()
+    }
+}
+
+/// Serialize a tick, or return `None` for one whose
+/// contract is unknown: a tick ahead of its contract's assignment, or behind
+/// the `STOP` or `START` that cleared it. The terminal sends nothing for it.
+fn tick_json(message: &TickMessage<'_, impl Serialize>) -> Option<String> {
+    if message.contract.sec_type == SecType::Unknown {
+        return None;
+    }
+    try_serialize(message)
+}
+
+/// A contract as the terminal writes it: the security
+/// type and root, then an option's expiration, strike and right.
+///
+/// The strike follows the [`StrikeFormat`]: the terminal's fixed-point integer
+/// in 1/10 of a cent, which the streaming wire carries (a `$140.00` strike is
+/// `140000`), or the dollar value (`140.0`), the server's convenience form.
+#[derive(Serialize)]
+struct ContractJson<'a> {
+    security_type: &'static str,
+    root: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strike: Option<Strike>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Strike {
+    Thousandths(i32),
+    Dollars(f64),
+}
+
+impl<'a> ContractJson<'a> {
+    fn new(c: &'a Contract, strike_format: StrikeFormat) -> Self {
+        Self {
+            security_type: c.sec_type.as_str(),
+            root: &c.symbol,
+            expiration: c.expiration,
+            strike: match strike_format {
+                StrikeFormat::Terminal => c.strike_thousandths.map(Strike::Thousandths),
+                StrikeFormat::Dollars => c.strike_dollars().map(Strike::Dollars),
+            },
+            right: c.is_call.map(|is_call| if is_call { "C" } else { "P" }),
         }
     }
-    if let Some(is_call) = c.is_call {
-        obj.insert(
-            "right",
-            sonic_rs::Value::from(if is_call { "C" } else { "P" }),
-        );
-    }
-    sonic_rs::Value::from(obj)
+}
+
+// A tick's columns, in the terminal's order. The
+// event's `received_at_ns` is the SDK's own and stays off the wire.
+
+#[derive(Serialize)]
+struct QuoteBody {
+    ms_of_day: i32,
+    bid_size: i32,
+    bid_exchange: i32,
+    bid: f64,
+    bid_condition: i32,
+    ask_size: i32,
+    ask_exchange: i32,
+    ask: f64,
+    ask_condition: i32,
+    date: i32,
+}
+
+#[derive(Serialize)]
+struct TradeBody {
+    ms_of_day: i32,
+    sequence: i32,
+    size: i32,
+    condition: i32,
+    price: f64,
+    exchange: i32,
+    date: i32,
+}
+
+#[derive(Serialize)]
+struct OhlcBody {
+    ms_of_day: i32,
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: i64,
+    count: i64,
+    date: i32,
+}
+
+/// An index has no bid or ask: its market value is the price alone.
+#[derive(Serialize)]
+struct MarketValueBody {
+    date: i32,
+    ms_of_day: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_bid: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_ask: Option<f64>,
+    market_price: f64,
 }
 
 // ---------------------------------------------------------------------------
@@ -340,420 +474,197 @@ fn contract_to_json(c: &Contract, strike_format: StrikeFormat) -> sonic_rs::Valu
 mod tests {
     use std::sync::Arc;
 
-    use super::super::contract_map::lookup_event_contract;
+    use thetadatadx::RemoveReason;
+    use thetadatadx::fpss::DisconnectCause;
+
     use super::*;
 
-    fn make_quote(contract: Arc<Contract>) -> StreamEvent {
+    fn quote(contract: Contract) -> StreamEvent {
         StreamEvent::Data(StreamData::Quote {
-            contract,
-            ms_of_day: 0,
-            bid_size: 0,
-            bid_exchange: 0,
-            bid: 0.0,
-            bid_condition: 0,
-            ask_size: 0,
-            ask_exchange: 0,
-            ask: 0.0,
-            ask_condition: 0,
-            date: 0,
-            received_at_ns: 0,
+            contract: Arc::new(contract),
+            ms_of_day: 34_200_000,
+            bid_size: 10,
+            bid_exchange: 1,
+            bid: 4.25,
+            bid_condition: 2,
+            ask_size: 20,
+            ask_exchange: 3,
+            ask: 5.0,
+            ask_condition: 4,
+            date: 20_260_415,
+            received_at_ns: 5,
         })
     }
 
-    fn make_trade(contract: Arc<Contract>) -> StreamEvent {
-        StreamEvent::Data(StreamData::Trade {
-            contract,
-            ms_of_day: 1,
-            sequence: 2,
-            condition: 7,
-            size: 8,
-            exchange: 9,
-            price: 10.5,
-            date: 20260617,
-            received_at_ns: 15,
-        })
-    }
-
-    fn make_market_value(contract: Arc<Contract>) -> StreamEvent {
-        StreamEvent::Data(StreamData::MarketValue {
-            contract,
-            ms_of_day: 1,
-            market_bid: 2.5,
-            market_ask: 3.5,
-            market_price: 3.0,
-            date: 20260617,
-            received_at_ns: 4,
-        })
-    }
-
-    /// The WS Trade frame carries exactly the columns
-    /// `EventSerializer.serializeTrade` emits — no more. The terminal's
-    /// trade frame is `ms_of_day, sequence, size, condition, price,
-    /// exchange, date`; `received_at_ns` is an SDK-only column that stays
-    /// off the wire and must NOT appear, so a strict terminal WS client
-    /// sees only the field set it parses.
+    /// Every message as the terminal's `EventSerializer` writes it: its keys,
+    /// their order, `CONNECTED` in every header but a `STATUS`, and prices in
+    /// Java's notation. An event the terminal has no message for sends none.
     #[test]
-    fn trade_frame_matches_terminal_field_set() {
-        let contract = Arc::new(Contract::stock("AAPL"));
-        let event = make_trade(Arc::clone(&contract));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&contract), "CONNECTED", StrikeFormat::Terminal)
-                .expect("Trade serialization must succeed");
+    fn messages_are_written_as_the_terminal_writes_them() {
+        let option = |is_call| Contract::option_raw("SPY", 20_260_417, is_call, 550_000);
+        let cases = [
+            (
+                quote(option(true)),
+                Some(
+                    r#"{"header":{"type":"QUOTE","status":"CONNECTED"},"contract":{"security_type":"OPTION","root":"SPY","expiration":20260417,"strike":550000,"right":"C"},"quote":{"ms_of_day":34200000,"bid_size":10,"bid_exchange":1,"bid":4.25,"bid_condition":2,"ask_size":20,"ask_exchange":3,"ask":5.0,"ask_condition":4,"date":20260415}}"#,
+                ),
+            ),
+            (
+                StreamEvent::Data(StreamData::Trade {
+                    contract: Arc::new(Contract::stock("AAPL")),
+                    ms_of_day: 1,
+                    sequence: 2,
+                    condition: 7,
+                    size: 8,
+                    exchange: 9,
+                    price: 10.5,
+                    date: 20_260_617,
+                    received_at_ns: 15,
+                }),
+                Some(
+                    r#"{"header":{"type":"TRADE","status":"CONNECTED"},"contract":{"security_type":"STOCK","root":"AAPL"},"trade":{"ms_of_day":1,"sequence":2,"size":8,"condition":7,"price":10.5,"exchange":9,"date":20260617}}"#,
+                ),
+            ),
+            (
+                // Prices at and around the ends of the range Java writes plainly.
+                StreamEvent::Data(StreamData::Ohlcvc {
+                    contract: Arc::new(Contract::stock("AAPL")),
+                    ms_of_day: 3,
+                    open: 9_999_999.99,
+                    high: 12_345_678.5,
+                    low: 0.001,
+                    close: 1e7,
+                    volume: 1000,
+                    count: 12,
+                    price_type: 8,
+                    date: 20_260_617,
+                    received_at_ns: 4,
+                }),
+                Some(
+                    r#"{"header":{"type":"OHLC","status":"CONNECTED"},"contract":{"security_type":"STOCK","root":"AAPL"},"ohlc":{"ms_of_day":3,"open":9999999.99,"high":1.23456785E7,"low":0.001,"close":1.0E7,"volume":1000,"count":12,"date":20260617}}"#,
+                ),
+            ),
+            (
+                StreamEvent::Data(StreamData::MarketValue {
+                    contract: Arc::new(option(false)),
+                    ms_of_day: 1,
+                    market_bid: 0.0,
+                    market_ask: 0.0005,
+                    market_price: 0.00025,
+                    date: 20_260_617,
+                    received_at_ns: 4,
+                }),
+                Some(
+                    r#"{"header":{"type":"MARKET_VALUE","status":"CONNECTED"},"contract":{"security_type":"OPTION","root":"SPY","expiration":20260417,"strike":550000,"right":"P"},"market_value":{"date":20260617,"ms_of_day":1,"market_bid":0.0,"market_ask":5.0E-4,"market_price":2.5E-4}}"#,
+                ),
+            ),
+            (
+                StreamEvent::Data(StreamData::IndexMarketValue {
+                    contract: Arc::new(Contract::index("SPX")),
+                    ms_of_day: 1,
+                    market_price: 3.0,
+                    date: 20_260_617,
+                    received_at_ns: 4,
+                }),
+                Some(
+                    r#"{"header":{"type":"MARKET_VALUE","status":"CONNECTED"},"contract":{"security_type":"INDEX","root":"SPX"},"market_value":{"date":20260617,"ms_of_day":1,"market_price":3.0}}"#,
+                ),
+            ),
+            (
+                StreamEvent::Control(StreamControl::ReqResponse {
+                    req_id: 7,
+                    result: StreamResponseType::MaxStreamsReached,
+                }),
+                Some(
+                    r#"{"header":{"type":"REQ_RESPONSE","status":"CONNECTED","response":"MAX_STREAMS_REACHED","req_id":7}}"#,
+                ),
+            ),
+            (
+                StreamEvent::Control(StreamControl::MarketOpen),
+                Some(r#"{"header":{"type":"STATE","status":"CONNECTED","state":"START"}}"#),
+            ),
+            (
+                StreamEvent::Control(StreamControl::MarketClose),
+                Some(r#"{"header":{"type":"STATE","status":"CONNECTED","state":"STOP"}}"#),
+            ),
+            (
+                StreamEvent::Control(StreamControl::Disconnected {
+                    reason: RemoveReason::ServerRestarting,
+                    cause: DisconnectCause::ServerSent,
+                }),
+                Some(r#"{"header":{"type":"STATUS","status":"DISCONNECTED"}}"#),
+            ),
+            (
+                StreamEvent::Control(StreamControl::ServerError {
+                    message: "boom".to_string(),
+                }),
+                None,
+            ),
+            (
+                StreamEvent::Control(StreamControl::ContractAssigned {
+                    id: 7,
+                    contract: Arc::new(Contract::stock("AAPL")),
+                }),
+                None,
+            ),
+            (
+                StreamEvent::Data(StreamData::OpenInterest {
+                    contract: Arc::new(option(true)),
+                    ms_of_day: 1,
+                    open_interest: 123,
+                    date: 20_260_417,
+                    received_at_ns: 0,
+                }),
+                None,
+            ),
+            // A tick whose contract was never assigned, or was cleared by a STOP.
+            (quote(Contract::pending(42)), None),
+        ];
+        for (event, message) in cases {
+            assert_eq!(
+                fpss_event_to_ws_json(&event, StrikeFormat::Terminal).as_deref(),
+                message,
+                "{event:?}"
+            );
+        }
+    }
 
-        for key in [
-            "ms_of_day",
-            "sequence",
-            "size",
-            "condition",
-            "price",
-            "exchange",
-            "date",
+    /// The answers the server writes itself: a refusal says why, after the
+    /// terminal's own keys.
+    #[test]
+    fn a_refused_request_is_answered_with_its_cause() {
+        for (response, error, message) in [
+            (
+                StreamResponseType::Subscribed,
+                None,
+                r#"{"header":{"type":"REQ_RESPONSE","status":"CONNECTED","response":"SUBSCRIBED","req_id":3}}"#,
+            ),
+            (
+                StreamResponseType::Error,
+                Some("symbol too long".to_string()),
+                r#"{"header":{"type":"REQ_RESPONSE","status":"CONNECTED","response":"ERROR","req_id":3,"error":"symbol too long"}}"#,
+            ),
         ] {
-            assert!(
-                json.contains(&format!("\"{key}\":")),
-                "Trade frame must carry the `{key}` column: {json}"
-            );
-        }
-        // SDK-only columns the terminal's trade frame never emits.
-        assert!(
-            !json.contains("\"received_at_ns\":"),
-            "Trade frame must NOT carry the SDK-only `received_at_ns` column: {json}"
-        );
-        // Header carries the frame type and the live FPSS connectivity
-        // status the terminal stamps into every message header.
-        assert!(
-            json.contains("\"type\":\"TRADE\"") && json.contains("\"status\":\"CONNECTED\""),
-            "Trade frame header type + status: {json}"
-        );
-    }
-
-    fn make_index_market_value(contract: Arc<Contract>) -> StreamEvent {
-        StreamEvent::Data(StreamData::IndexMarketValue {
-            contract,
-            ms_of_day: 1,
-            market_price: 3.0,
-            date: 20260617,
-            received_at_ns: 4,
-        })
-    }
-
-    /// An index market value serialises under `MARKET_VALUE` with `date` / `ms_of_day` /
-    /// `market_price` only, matching the terminal's `serializeIndexMarketValue`.
-    #[test]
-    fn index_market_value_frame_matches_the_terminal_serializer() {
-        let contract = Arc::new(Contract::stock("SPX"));
-        let event = make_index_market_value(Arc::clone(&contract));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&contract), "CONNECTED", StrikeFormat::Terminal)
-                .expect("index MARKET_VALUE serialization must succeed");
-
-        for key in ["ms_of_day", "market_price", "date"] {
-            assert!(
-                json.contains(&format!("\"{key}\":")),
-                "index MARKET_VALUE frame must carry the `{key}` column: {json}"
-            );
-        }
-        for absent in ["market_bid", "market_ask", "received_at_ns"] {
-            assert!(
-                !json.contains(&format!("\"{absent}\":")),
-                "index MARKET_VALUE frame must NOT carry `{absent}`: {json}"
-            );
-        }
-        assert!(
-            json.contains("\"type\":\"MARKET_VALUE\""),
-            "the terminal serializes an index market value under the MARKET_VALUE \
-             header type, not a type of its own: {json}"
-        );
-    }
-
-    /// MARKET_VALUE is a first-class per-contract stream: its tick must
-    /// serialize with the calculated market bid/ask/price columns rather
-    /// than being swallowed by the catch-all `None` arm.
-    #[test]
-    fn market_value_frame_serializes_calculated_columns() {
-        let contract = Arc::new(Contract::stock("SPX"));
-        let event = make_market_value(Arc::clone(&contract));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&contract), "CONNECTED", StrikeFormat::Terminal)
-                .expect("MARKET_VALUE serialization must succeed");
-
-        for key in [
-            "ms_of_day",
-            "market_bid",
-            "market_ask",
-            "market_price",
-            "date",
-        ] {
-            assert!(
-                json.contains(&format!("\"{key}\":")),
-                "MARKET_VALUE frame must carry the `{key}` column: {json}"
-            );
-        }
-        assert!(
-            !json.contains("\"received_at_ns\":"),
-            "MARKET_VALUE frame must NOT carry the our-only `received_at_ns`: {json}"
-        );
-        assert!(
-            json.contains("\"type\":\"MARKET_VALUE\"") && json.contains("\"status\":\"CONNECTED\""),
-            "MARKET_VALUE frame header type + status: {json}"
-        );
-        // The terminal names the contract key `root`, not `symbol`.
-        assert!(
-            json.contains("\"root\":\"SPX\""),
-            "MARKET_VALUE frame must carry its contract under `root`: {json}"
-        );
-    }
-
-    /// The callback thread resolves the contract directly from the
-    /// event's `Arc<Contract>` — the previous `contract_id ->
-    /// Arc<Contract>` map and the TOCTOU race that came with it are
-    /// gone. Serialisation still succeeds with the contract symbol
-    /// embedded in the JSON payload.
-    #[test]
-    fn contract_snapshot_rides_on_event() {
-        let contract = Arc::new(Contract::stock("AAPL"));
-        let event = make_quote(Arc::clone(&contract));
-        let peeked = lookup_event_contract(&event).expect("event carries its contract");
-        assert_eq!(&*peeked.symbol, "AAPL");
-        let json =
-            fpss_event_to_ws_json(&event, Some(&peeked), "CONNECTED", StrikeFormat::Terminal)
-                .expect("serialization must succeed with the event's contract");
-        assert!(
-            json.contains("\"root\":\"AAPL\""),
-            "serialized JSON must include the event's contract under `root`: {json}"
-        );
-    }
-
-    /// Pre-`ContractAssigned` events carry the empty-contract sentinel.
-    /// The serialised payload still parses; the `contract` envelope
-    /// degrades to an empty object rather than embedding the
-    /// wire-internal numeric id.
-    #[test]
-    fn empty_contract_sentinel_serializes_without_id_leak() {
-        let sentinel = Arc::new(Contract::stock(""));
-        let event = make_quote(Arc::clone(&sentinel));
-        let json = fpss_event_to_ws_json(&event, None, "CONNECTED", StrikeFormat::Terminal)
-            .expect("serialization must succeed with no resolved contract");
-        assert!(
-            !json.contains("\"id\":"),
-            "no wire-internal contract id may leak into the WS payload: {json}"
-        );
-    }
-
-    /// Every stream-request outcome serialises as its documented
-    /// verification token, never the Rust variant identifier. A Debug
-    /// rendering here would leak `Subscribed` / `MaxStreamsReached` /
-    /// `InvalidPerms` onto the wire and break clients matching on the
-    /// `SUBSCRIBED` / `MAX_STREAMS_REACHED` / `INVALID_PERMS` vocabulary.
-    #[test]
-    fn req_response_outcomes_serialize_to_wire_tokens() {
-        use thetadatadx::StreamResponseType;
-
-        for (outcome, token) in [
-            (StreamResponseType::Subscribed, "SUBSCRIBED"),
-            (StreamResponseType::Error, "ERROR"),
-            (StreamResponseType::MaxStreamsReached, "MAX_STREAMS_REACHED"),
-            (StreamResponseType::InvalidPerms, "INVALID_PERMS"),
-        ] {
-            assert_eq!(outcome.as_wire_str(), token, "{outcome:?}");
-
-            let event = StreamEvent::Control(thetadatadx::fpss::StreamControl::ReqResponse {
-                req_id: 7,
-                result: outcome,
-            });
-            let json = fpss_event_to_ws_json(&event, None, "CONNECTED", StrikeFormat::Terminal)
-                .expect("REQ_RESPONSE control frame must serialise");
-            assert!(
-                json.contains(&format!("\"response\":\"{token}\"")),
-                "REQ_RESPONSE must publish the wire token {token}: {json}"
-            );
-            // The Rust variant identifier must never reach the payload.
-            assert!(
-                !json.contains(&format!("{outcome:?}")),
-                "the Rust variant name must not leak onto the wire: {json}"
+            assert_eq!(
+                try_serialize(&build_req_response(response, 3, error)).as_deref(),
+                Some(message)
             );
         }
     }
 
-    /// A disconnect surfaces as the terminal's bare `STATUS:DISCONNECTED`
-    /// frame (`serializeStatus`) — `header.type=STATUS`,
-    /// `header.status=DISCONNECTED`, and no `reason` field, since the
-    /// terminal's status frame carries only the status string. The Rust
-    /// `RemoveReason` variant must never leak onto the wire.
-    #[test]
-    fn disconnect_serializes_as_terminal_status_frame() {
-        use thetadatadx::RemoveReason;
-
-        for reason in [
-            RemoveReason::Unspecified,
-            RemoveReason::InvalidCredentials,
-            RemoveReason::TooManyRequests,
-            RemoveReason::ServerRestarting,
-            RemoveReason::InvalidCredentialsNullUser,
-        ] {
-            let event = StreamEvent::Control(thetadatadx::fpss::StreamControl::Disconnected {
-                reason,
-                cause: thetadatadx::fpss::DisconnectCause::ServerSent,
-            });
-            let json = fpss_event_to_ws_json(&event, None, "CONNECTED", StrikeFormat::Terminal)
-                .expect("DISCONNECTED control frame must serialise");
-            // Key order inside the header object is serializer-defined;
-            // assert on content, not byte-exact key ordering.
-            assert!(
-                json.contains("\"type\":\"STATUS\"")
-                    && json.contains("\"status\":\"DISCONNECTED\""),
-                "disconnect must be a bare STATUS:DISCONNECTED frame: {json}"
-            );
-            // The terminal's STATUS frame carries no `reason` field.
-            assert!(
-                !json.contains("\"reason\":"),
-                "STATUS:DISCONNECTED must not carry an our-only `reason` field: {json}"
-            );
-            assert!(
-                !json.contains(&format!("{reason:?}")),
-                "the Rust variant name must not leak onto the wire: {json}"
-            );
-        }
-    }
-
-    /// The contract envelope uses the terminal's key names (`security_type`
-    /// / `root`, not `sec_type` / `symbol`) and emits `strike` as the
-    /// terminal's 1/10-cent integer (a `$550.00` strike serializes as
-    /// `550000`) — the streaming wire's unit, distinct from the REST
-    /// surface's dollars.
-    #[test]
-    fn option_contract_envelope_uses_terminal_keys_and_integer_strike() {
-        let contract = Arc::new(Contract::option_raw("SPY", 20_260_417, true, 550_000));
-        let event = make_quote(Arc::clone(&contract));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&contract), "CONNECTED", StrikeFormat::Terminal)
-                .expect("Quote serialization must succeed");
-
-        assert!(
-            json.contains("\"security_type\":\"OPTION\""),
-            "contract must carry `security_type`, not `sec_type`: {json}"
-        );
-        assert!(
-            json.contains("\"root\":\"SPY\""),
-            "contract must carry `root`, not `symbol`: {json}"
-        );
-        // Raw 1/10-cent integer (`550000`), NOT the dollars float.
-        assert!(
-            json.contains("\"strike\":550000"),
-            "strike must serialize as the terminal's 1/10-cent integer: {json}"
-        );
-        assert!(
-            !json.contains("\"strike\":550.0"),
-            "strike must NOT serialize as a dollars float: {json}"
-        );
-        assert!(json.contains("\"expiration\":20260417"), "{json}");
-        assert!(json.contains("\"right\":\"C\""), "{json}");
-        // The old key names must be gone entirely.
-        assert!(!json.contains("\"sec_type\":"), "{json}");
-        assert!(!json.contains("\"symbol\":"), "{json}");
-    }
-
-    /// Under `StrikeFormat::Dollars` the same `550000` wire strike serializes
-    /// as the dollar value `550.0`, not the 1/10-cent integer — the SDK's
-    /// convenience form the `--strike-format dollars` flag selects.
+    /// Under `StrikeFormat::Dollars` an option's `550000` wire strike is
+    /// written as the dollar value `550.0`, the server's convenience form, in
+    /// the strike's place in the contract.
     #[test]
     fn option_contract_envelope_emits_dollars_strike_when_selected() {
-        let contract = Arc::new(Contract::option_raw("SPY", 20_260_417, true, 550_000));
-        let event = make_quote(Arc::clone(&contract));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&contract), "CONNECTED", StrikeFormat::Dollars)
-                .expect("Quote serialization must succeed");
-
+        let contract = Contract::option_raw("SPY", 20_260_417, true, 550_000);
+        let json = fpss_event_to_ws_json(&quote(contract), StrikeFormat::Dollars)
+            .expect("Quote serialization must succeed");
         assert!(
-            json.contains("\"strike\":550.0"),
-            "strike must serialize as the dollar value under Dollars: {json}"
-        );
-        assert!(
-            !json.contains("\"strike\":550000"),
-            "strike must NOT serialize as the 1/10-cent integer under Dollars: {json}"
-        );
-    }
-
-    /// The FPSS START / STOP lifecycle frames (decoded to `MarketOpen` /
-    /// `MarketClose`) serialize as the terminal's `STATE` frame
-    /// (`serializeState`), `state` = `START` / `STOP`. They must NOT
-    /// serialize as the bespoke `STATUS:MARKET_OPEN` / `MARKET_CLOSE`
-    /// values the terminal never emits.
-    #[test]
-    fn market_lifecycle_serializes_as_state_frame() {
-        for (ctrl, state) in [
-            (thetadatadx::fpss::StreamControl::MarketOpen, "START"),
-            (thetadatadx::fpss::StreamControl::MarketClose, "STOP"),
-        ] {
-            let event = StreamEvent::Control(ctrl);
-            let json = fpss_event_to_ws_json(&event, None, "CONNECTED", StrikeFormat::Terminal)
-                .expect("STATE control frame must serialise");
-            // Key order inside the header object is serializer-defined;
-            // assert on content, not byte-exact key ordering.
-            assert!(
-                json.contains("\"type\":\"STATE\"")
-                    && json.contains(&format!("\"state\":\"{state}\"")),
-                "lifecycle must be a STATE/{state} frame: {json}"
-            );
-            assert!(
-                !json.contains("MARKET_OPEN") && !json.contains("MARKET_CLOSE"),
-                "must not emit the our-only STATUS:MARKET_* value: {json}"
-            );
-        }
-    }
-
-    /// The terminal's `EventSerializer` emits no `CONTRACT`, `ERROR`, or
-    /// `OPEN_INTEREST` `header.type`. Those control / data events must
-    /// serialize to nothing here so a strict terminal client never
-    /// receives a `header.type` it cannot recognize.
-    #[test]
-    fn our_only_frame_types_are_not_emitted() {
-        // ServerError -> no ERROR frame.
-        let server_error = StreamEvent::Control(thetadatadx::fpss::StreamControl::ServerError {
-            message: "boom".to_string(),
-        });
-        assert!(
-            fpss_event_to_ws_json(&server_error, None, "CONNECTED", StrikeFormat::Terminal)
-                .is_none(),
-            "ServerError must not emit a header.type=ERROR frame"
-        );
-
-        // ContractAssigned -> no standalone CONTRACT frame.
-        let assigned = StreamEvent::Control(thetadatadx::fpss::StreamControl::ContractAssigned {
-            id: 7,
-            contract: Arc::new(Contract::stock("AAPL")),
-        });
-        assert!(
-            fpss_event_to_ws_json(&assigned, None, "CONNECTED", StrikeFormat::Terminal).is_none(),
-            "ContractAssigned must not emit a standalone CONTRACT frame"
-        );
-
-        // OpenInterest tick -> no OPEN_INTEREST frame.
-        let oi = StreamEvent::Data(StreamData::OpenInterest {
-            contract: Arc::new(Contract::option_raw("SPY", 20_260_417, true, 550_000)),
-            ms_of_day: 1,
-            open_interest: 123,
-            date: 20_260_417,
-            received_at_ns: 0,
-        });
-        assert!(
-            fpss_event_to_ws_json(
-                &oi,
-                Some(&Contract::option_raw("SPY", 20_260_417, true, 550_000)),
-                "CONNECTED",
-                StrikeFormat::Terminal
-            )
-            .is_none(),
-            "OpenInterest must not emit an OPEN_INTEREST frame"
-        );
-
-        // A tick whose contract was never assigned, or was cleared by a STOP.
-        let unknown = Arc::new(Contract::pending(42));
-        let quote = make_quote(Arc::clone(&unknown));
-        assert!(
-            fpss_event_to_ws_json(&quote, Some(&unknown), "CONNECTED", StrikeFormat::Terminal)
-                .is_none(),
-            "a tick without a contract must not emit a frame"
+            json.contains(
+                r#","contract":{"security_type":"OPTION","root":"SPY","expiration":20260417,"strike":550.0,"right":"C"},"#
+            ),
+            "{json}"
         );
     }
 }
