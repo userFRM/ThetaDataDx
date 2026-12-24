@@ -456,6 +456,37 @@ impl Channel {
         self.in_flight.load(Ordering::Relaxed)
     }
 
+    /// Another channel to the same server with the same settings, not
+    /// connected yet: [`Self::open`] or its first RPC dials it.
+    pub(crate) fn unopened_sibling(&self) -> Self {
+        let shared = &self.transport.shared;
+        Self {
+            transport: Transport::new(
+                shared.connector.clone(),
+                shared.tuning,
+                shared.connect_timeout,
+            ),
+            origin: self.origin.clone(),
+            max_message_size: self.max_message_size,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Dial the channel unless it is connected, sharing a dial already in
+    /// progress. A failure is only logged: the next RPC on the channel
+    /// dials again and reports its own error.
+    pub(crate) async fn open(&self) {
+        if let Err(e) = self.transport.sender().await {
+            tracing::debug!(error = %e, "opening a gRPC channel failed");
+        }
+    }
+
+    /// Whether the channel has a connection a request could use without
+    /// dialling.
+    pub(crate) fn is_live(&self) -> bool {
+        self.transport.live_sender().is_some()
+    }
+
     /// Per-frame decode ceiling honoured by every RPC dispatched on
     /// this channel. Mirrors `DirectConfig::mdds.max_message_size`.
     ///
@@ -613,6 +644,8 @@ struct Transport {
 
 struct TransportShared {
     connector: GrpcConnector,
+    /// Settings `http2` was built from, for [`Channel::unopened_sibling`].
+    tuning: ChannelTuning,
     /// HTTP/2 session settings: the flow-control windows and keepalive
     /// cadence from [`ChannelTuning`], with keepalive driven by the
     /// runtime's timer.
@@ -667,6 +700,7 @@ impl Transport {
         Self {
             shared: Arc::new(TransportShared {
                 connector,
+                tuning,
                 http2,
                 connect_timeout,
                 live: Mutex::new(None),
@@ -1075,8 +1109,9 @@ impl ConnectorError {
 /// Dials TCP and, when a rustls config is present, runs the TLS
 /// handshake with the crate's single-provider configuration (`ring`
 /// provider, webpki roots, `h2` ALPN, as built by `crate::mdds::client`).
-/// Invoked once at eager connect and again for every redial, so every
-/// connection is wire-equivalent to the original.
+/// Invoked for every dial, and copied to every channel of a pool, so
+/// every connection is wire-equivalent to the first.
+#[derive(Clone)]
 struct GrpcConnector {
     host: Arc<str>,
     port: u16,
