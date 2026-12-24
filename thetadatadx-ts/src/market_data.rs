@@ -200,14 +200,14 @@ macro_rules! ts_endpoint {
             #[napi]
             impl $class {
                 $($doc)*
-                #[napi(js_name = $js "")]
+                #[napi(js_name = $js "", ts_return_type = "Promise<Array<" $item ">>")]
                 pub async fn $name(
                     &self,
                     $($a: $($ty)*,)*
                     options: Option<$opts>,
-                ) -> napi::Result<Vec<$item>> {
+                ) -> napi::Result<Rows<thetadatadx::$item>> {
                     let ticks = ts_endpoint!(@fetch self options $name [$($a $t)*] [$($oa $ot)*]);
-                    Ok([<$item:snake s_to_class_vec>](&ticks))
+                    Ok(Rows(ticks.into_vec()))
                 }
             }
         }
@@ -224,10 +224,10 @@ macro_rules! ts_endpoint {
                 ) -> napi::Result<[<$item WithColumns>]> {
                     let ticks = ts_endpoint!(@fetch self options $name [$($a $t)*] [$($oa $ot)*]);
                     Ok([<$item WithColumns>] {
-                        rows: [<$item:snake s_to_class_vec>](&ticks),
                         present_columns: ticks.columns().present_names().map(String::from).collect(),
                         symbol: ticks.columns().symbol().map(String::from),
                         symbols: ticks.columns().symbols().map(|s| s.iter().map(|v| v.to_string()).collect()),
+                        rows: Rows(ticks.into_vec()),
                     })
                 }
             }
@@ -255,7 +255,7 @@ macro_rules! ts_endpoint {
                     &self,
                     $($a: $($ty)*,)*
                     options: Option<$opts>,
-                    #[napi(ts_arg_type = "(rows: Array<" $item ">, columns: ColumnPresence) => void")] callback: ChunkCallback<$item>,
+                    #[napi(ts_arg_type = "(rows: Array<" $item ">, columns: ColumnPresence) => void")] callback: ChunkCallback<thetadatadx::$item>,
                 ) -> napi::Result<()> {
                     ts_endpoint!(@prelude self options timeout_ms client [$($a $t)*] [$($oa $ot)*]);
                     let callback = Arc::new(callback);
@@ -269,8 +269,8 @@ macro_rules! ts_endpoint {
                             .stream_ticks_async(move |chunk| {
                                 let callback = Arc::clone(&callback);
                                 let callback_error = Arc::clone(&callback_error_for_stream);
-                                let rows = [<$item:snake s_to_class_vec>](chunk.as_slice());
                                 let columns = ColumnPresence::from(chunk.columns());
+                                let rows = Rows(chunk.into_vec());
                                 async move {
                                     match callback.call_async_catch((rows, columns).into()).await {
                                         Ok(_) => ControlFlow::Continue(()),
@@ -396,11 +396,12 @@ macro_rules! ts_with_columns {
             #[doc = "live caller can serialize a projected Arrow-IPC frame (only the wire's"]
             #[doc = "columns, matching the terminal's columnar output) without hand-supplying"]
             #[doc = "the header list: pass `presentColumns` and `symbol` to `" $js "ToArrowIpcProjected`."]
-            #[napi(object)]
+            #[napi(object, object_from_js = false)]
             pub struct $name {
                 /// The decoded rows, identical to the `Array<Tick>` the buffered
                 /// method returns.
-                pub rows: Vec<$tick>,
+                #[napi(ts_type = "Array<" $tick ">")]
+                pub rows: Rows<thetadatadx::$tick>,
                 /// The schema-column names the response's wire carried, in schema
                 /// order; the projection set for a terminal-exact Arrow frame.
                 pub present_columns: Vec<String>,
@@ -455,9 +456,9 @@ impl From<&thetadatadx::columns::ColumnPresence> for ColumnPresence {
 /// `call_async_catch` returns a throw from the callback as `Err` instead of
 /// routing it to `uncaughtException`.
 type ChunkCallback<Tick> = napi::threadsafe_function::ThreadsafeFunction<
-    napi::bindgen_prelude::FnArgs<(Vec<Tick>, ColumnPresence)>,
+    napi::bindgen_prelude::FnArgs<(Rows<Tick>, ColumnPresence)>,
     (),
-    napi::bindgen_prelude::FnArgs<(Vec<Tick>, ColumnPresence)>,
+    napi::bindgen_prelude::FnArgs<(Rows<Tick>, ColumnPresence)>,
     napi::Status,
     false,
 >;
