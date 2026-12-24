@@ -273,8 +273,8 @@ One connection, one authentication. Market-data queries work immediately; the
 streaming transport connects on the first subscription. Subscribe specific
 contracts with the fluent `Contract` API, or take a whole-market feed: every
 option trade across the universe, no per-contract setup. The full-trade feed
-sends a quote before each trade and an OHLC bar before each contract's first, so
-add an `Ohlcvc` case to the callback to handle the bars:
+sends a quote and the contract's current OHLC bar before each trade, so add an
+`Ohlcvc` case to the callback to handle the bars:
 
 ```python
 from thetadatadx import Ohlcvc, SecType

@@ -130,8 +130,8 @@ client.stream().start_streaming(|event: &StreamEvent| {
                 "{contract} quote bid={bid} ask={ask} bid_size={bid_size} ask_size={ask_size} bid_exchange={bid_exchange} ask_exchange={ask_exchange} ms_of_day={ms_of_day}",
             );
         }
-        // The full-trade stream sends an OHLC bar before each contract's first
-        // trade, so the same callback also receives Ohlcvc bars.
+        // The full-trade stream sends the contract's current OHLC bar before
+        // each trade, so the same callback also receives Ohlcvc bars.
         StreamEvent::Data(StreamData::Ohlcvc {
             contract,
             open,

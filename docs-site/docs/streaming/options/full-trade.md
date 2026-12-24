@@ -7,7 +7,7 @@ description: "Every option trade across all underlyings in one subscription."
 
 # Option Full Trades
 
-Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) arrives before the `Trade` print, with an `Ohlcvc` bar before the contract's first one, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.
+Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) and the contract's current `Ohlcvc` bar arrive before the `Trade` print, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.
 
 The snippets below assume a connected client with streaming started; see [Getting Started](/streaming/) for the connect-and-stream ladder.
 
@@ -149,7 +149,7 @@ websocat ws://127.0.0.1:25520/v1/events
 
 ## What the stream delivers
 
-This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last NBBO) is sent automatically before each trade and the `Ohlcvc` bar before the contract's first, then the `Trade` follows. The next two NBBO updates for that contract then arrive as `Quote` events after the trade. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
+This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last NBBO) and the contract's current `Ohlcvc` bar arrive automatically before each trade, then the `Trade` follows. The next two NBBO updates for that contract then arrive as `Quote` events after the trade. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
 
 **Per-contract sequence**
 
@@ -166,7 +166,9 @@ The `Ohlcvc` bar and the trailing `Quote` updates carry the same `contract`. The
 
 ## OHLC bars
 
-The `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract, before its first trade and with that trade counted, and you do not subscribe to them separately. No further bar follows, so add the later trades to it if you need a current one. The [local server's WebSocket](/server/websocket) does that and sends the current bar before each trade.
+The `Ohlcvc` bars come with this stream, and you do not subscribe to them separately. ThetaData sends one for each traded contract, before its first trade and with that trade counted. The SDK adds every later trade to it, as the terminal does, and delivers the current bar before that trade. A bar therefore counts the trade that follows it, so do not add the trades to it again. Its prices keep the precision of ThetaData's bar: in a bar of cents, a trade at 206.425 closes at 206.42.
+
+The bars are part of the event volume: the stream carries one more event for every trade.
 
 ## Before you subscribe
 

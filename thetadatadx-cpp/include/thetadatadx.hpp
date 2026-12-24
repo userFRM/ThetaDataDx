@@ -3019,8 +3019,8 @@ public:
             // MarketValue subscription. That asymmetry is about subscription
             // shape, not the data delivered: a full-trade subscription still
             // carries quote, OHLC, and trade messages for each traded
-            // contract (the last BBO/NBBO precedes each trade, and a bar a
-            // contract's first), surfaced as Quote, Ohlcvc, and Trade events. A full-stream
+            // contract (the last BBO/NBBO and the contract's current bar precede
+            // each trade), surfaced as Quote, Ohlcvc, and Trade events. A full-stream
             // `FluentSubscription` is therefore only ever built for those two
             // kinds (see `FluentSecType::full_trades` / `full_open_interest`),
             // and the label set is the same two strings the Python /

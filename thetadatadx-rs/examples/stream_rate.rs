@@ -33,10 +33,11 @@ fn ms_of_day(data: &StreamData) -> Option<i32> {
         StreamData::Quote { ms_of_day, .. }
         | StreamData::Trade { ms_of_day, .. }
         | StreamData::OpenInterest { ms_of_day, .. } => *ms_of_day,
-        // The vendor's bar is stamped at its session boundary, not when it
-        // arrives: a stock feed carries bars marked 04:00:00.000 and
+        // A contract's first bar is stamped at its session boundary, not when
+        // it arrives: a stock feed carries bars marked 04:00:00.000 and
         // 20:00:00.000 all session, which would stretch the span to the
-        // whole extended day whatever the run actually covered.
+        // whole extended day whatever the run actually covered. Every later
+        // bar has the time of the trade behind it.
         _ => return None,
     })
 }

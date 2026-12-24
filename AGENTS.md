@@ -47,10 +47,10 @@ Do not apply the data rule to an engineering decision. That leaves performance o
 a number the vendor picked badly.
 
 **Nothing derived that the vendor did not send.** No greeks computed here, no implied volatility, no
-aggressor side, no bars built from trades. The vendor's own bar is served as it arrived, except on
-the local server's WebSocket: the vendor sends it once per contract, and the server adds every later
-trade to it because the terminal does. Where a value is computed locally, the surface that exposes
-it says so.
+aggressor side, no bars built from trades. The stream's OHLC bar is the one exception, because the
+terminal makes it: the vendor sends a contract's bar once, and the decoder adds every later trade to
+it and delivers it ahead of the trade. Where a value is computed locally, the surface that exposes it
+says so.
 
 The test for whether an accessor belongs: does it decode something the wire carried? A condition
 code, a bit in a flag word, a volume type: yes. Arithmetic on a timestamp against constants chosen
@@ -353,9 +353,10 @@ its price arrives on the trade subscription. Open interest counts option contrac
 stock does not have one. Offering a subscription the vendor does not publish opens a book that stays
 silent for ever.
 
-**The whole-market trade stream wraps each print.** The quote that stood before it, the vendor's bar,
-and the quotes after it arrive as separate messages around the trade. Correlating them is the
-consumer's job, and the correlation must not span an interval nobody observed.
+**The whole-market trade stream wraps each print.** The quote that stood before it, the contract's
+bar, and the quotes after it arrive as separate events around the trade. Correlating them is the
+consumer's job, and the correlation must not span an interval nobody observed. The bar is on the wire
+only once per contract, so the stream delivers one event more per trade than the vendor sends.
 
 **Rates are far higher than a mean suggests.** A per-second average hides the burst that overflows the
 buffer. At a market open the whole-market stock stream has been measured at roughly forty times the
