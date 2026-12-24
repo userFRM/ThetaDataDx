@@ -30,9 +30,9 @@ pub(in crate::fpss) use ping::ping_loop;
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::io::BufReader;
 use std::io::ErrorKind;
 use std::io::Write;
+use std::io::{BufReader, BufWriter};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
@@ -861,7 +861,7 @@ where
         );
     }
 
-    // Split the stream into buffered read + buffered write.
+    // Buffers the reads only; frames to send are gathered before each write.
     let mut reader = BufReader::new(stream);
 
     // Per-contract delta state for FIT decompression.
@@ -877,6 +877,9 @@ where
 
     // Reusable frame payload buffer.
     let mut frame_buf: Vec<u8> = Vec::with_capacity(framing::MAX_PAYLOAD_LEN);
+
+    // Reusable buffer for the frames one command drain sends.
+    let mut outbound: Vec<u8> = Vec::new();
 
     // Outer reconnection loop: each iteration runs one connection session.
     // On involuntary disconnect, the policy decides whether to reconnect.
@@ -1198,51 +1201,20 @@ where
                 }
 
                 // --- Phase 2: Drain command channel (non-blocking) ---
-                loop {
+                // The frames leave together in one write at the end of the
+                // drain, so a subscribe over a whole option chain is a few
+                // sends rather than one per contract.
+                outbound.clear();
+                let framed = loop {
                     match cmd_rx.try_recv() {
                         Ok(IoCommand::WriteFrame { code, payload }) => {
-                            let writer = reader.get_mut();
-                            // Always-batched: only the PING heartbeat flushes; control
-                            // frames (subscribe / unsubscribe) coalesce until the next
-                            // ping, so a subscription burst leaves as fewer, larger
-                            // packets — the server-friendly behaviour the terminal uses.
-                            let result = if code == StreamMsgType::Ping {
-                                write_raw_frame(writer, code, &payload)
-                            } else {
-                                write_raw_frame_no_flush(writer, code, &payload)
-                            };
-                            if let Err(e) = result {
-                                // A steady-state write failure means the socket's
-                                // write side is broken. Reading on never recovers
-                                // the queued subscribe/command that just failed, so
-                                // escalate to reconnect immediately rather than
-                                // deferring to the next read timeout. Mirror the
-                                // disconnect-and-break shape the read-error and
-                                // EOF branches use.
-                                let (reason, cause) =
-                                    client_drop(DisconnectCause::WriteFailed(io_error_kind(&e)));
-                                tracing::warn!(error = %e, cause = ?cause, "frame write failed; treating socket as broken and reconnecting");
-                                if producer
-                                    .try_publish(|slot| {
-                                        slot.event = FpssEventInternal::Control(
-                                            StreamControl::Disconnected { reason, cause },
-                                        );
-                                    })
-                                    .is_err()
-                                {
-                                    dropped.fetch_add(1, Ordering::Relaxed);
-                                    tracing::warn!(
-                                        target: "thetadatadx::fpss::io_loop",
-                                        "ring full while publishing Disconnected (write error); dropped",
-                                    );
-                                }
-                                authenticated.store(false, Ordering::Release);
-                                break 'inner (reason, cause);
+                            if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload)
+                            {
+                                break Err(e);
                             }
                         }
                         Ok(IoCommand::Shutdown) => {
                             let stop_payload = protocol::build_stop_payload();
-                            let writer = reader.get_mut();
                             // Best-effort STOP: we're about to tear down the
                             // socket anyway, so write failure here is not
                             // actionable. But silent failure masks half-closed
@@ -1250,8 +1222,12 @@ where
                             // the error so operators can diagnose kernel-side
                             // issues from logs rather than from stream
                             // truncation alone.
-                            if let Err(e) =
-                                write_raw_frame(writer, StreamMsgType::Stop, &stop_payload)
+                            if let Err(e) = write_raw_frame_no_flush(
+                                &mut outbound,
+                                StreamMsgType::Stop,
+                                &stop_payload,
+                            )
+                            .and_then(|()| send_all(reader.get_mut(), &outbound))
                             {
                                 tracing::warn!(
                                     error = %e,
@@ -1260,15 +1236,45 @@ where
                             }
                             tracing::debug!("sent STOP, I/O thread exiting");
                             shutdown.store(true, Ordering::Release);
-                            break;
+                            outbound.clear();
+                            break Ok(());
                         }
-                        Err(std_mpsc::TryRecvError::Empty) => break,
+                        Err(std_mpsc::TryRecvError::Empty) => break Ok(()),
                         Err(std_mpsc::TryRecvError::Disconnected) => {
                             tracing::debug!("command channel disconnected, I/O thread exiting");
                             shutdown.store(true, Ordering::Release);
-                            break;
+                            break Ok(());
                         }
                     }
+                };
+                if let Err(e) = framed.and_then(|()| send_all(reader.get_mut(), &outbound)) {
+                    // A steady-state write failure means the socket's
+                    // write side is broken. Reading on never recovers
+                    // the queued subscribe/command that just failed, so
+                    // escalate to reconnect immediately rather than
+                    // deferring to the next read timeout. Mirror the
+                    // disconnect-and-break shape the read-error and
+                    // EOF branches use.
+                    let (reason, cause) =
+                        client_drop(DisconnectCause::WriteFailed(io_error_kind(&e)));
+                    tracing::warn!(error = %e, cause = ?cause, "frame write failed; treating socket as broken and reconnecting");
+                    if producer
+                        .try_publish(|slot| {
+                            slot.event = FpssEventInternal::Control(StreamControl::Disconnected {
+                                reason,
+                                cause,
+                            });
+                        })
+                        .is_err()
+                    {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(
+                            target: "thetadatadx::fpss::io_loop",
+                            "ring full while publishing Disconnected (write error); dropped",
+                        );
+                    }
+                    authenticated.store(false, Ordering::Release);
+                    break 'inner (reason, cause);
                 }
             }
         }; // end inner read loop (yields the session's reason + cause)
@@ -1797,7 +1803,7 @@ where
         }
 
         let mut pacer = ReplayPacer::new(replay_burst_size, replay_pace_ms);
-        let writer = reader.get_mut();
+        let mut writer = BufWriter::new(reader.get_mut());
         for ((kind, contract), snapshot_gen) in &subs_snapshot {
             // Allocate a fresh req_id per re-subscribe so the server's
             // `ReqResponse` events on the reconnected session carry
@@ -1817,7 +1823,7 @@ where
             // unsubscribed until the next disconnect. Re-enter the reconnect
             // loop instead so recovery is driven the same way every other
             // mid-replay I/O failure is, rather than swallowed in a warning.
-            if let Err(e) = write_raw_frame_no_flush(writer, code, &payload) {
+            if let Err(e) = write_raw_frame_no_flush(&mut writer, code, &payload) {
                 tracing::warn!(error = %e, contract = %contract, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
                 // The session is not live (`authenticated` was never set
                 // for this reconnect); carry the class so the next cycle
@@ -1837,7 +1843,7 @@ where
                 super::protocol::PendingSub::Contract(*kind, contract.clone()),
             );
             tracing::debug!(kind = ?kind, contract = %contract, req_id, "re-subscribed on auto-reconnect");
-            if let Err(e) = pacer.frame_written(writer, &shutdown) {
+            if let Err(e) = pacer.frame_written(&mut writer, &shutdown) {
                 tracing::warn!(error = %e, "re-subscribe burst flush failed; treating socket as broken and reconnecting");
                 pending_drop = Some(disconnect);
                 continue 'session;
@@ -1850,7 +1856,7 @@ where
             let req_id = super::wire_req_id(next_req_id.fetch_add(1, Ordering::Relaxed));
             let payload = protocol::build_full_type_subscribe_payload(req_id, *sec_type);
             let code = kind.subscribe_code();
-            if let Err(e) = write_raw_frame_no_flush(writer, code, &payload) {
+            if let Err(e) = write_raw_frame_no_flush(&mut writer, code, &payload) {
                 tracing::warn!(error = %e, sec_type = ?sec_type, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
                 pending_drop = Some(disconnect);
                 continue 'session;
@@ -1865,7 +1871,7 @@ where
                 super::protocol::PendingSub::Full(*kind, *sec_type),
             );
             tracing::debug!(kind = ?kind, sec_type = ?sec_type, req_id, "re-subscribed full-type on auto-reconnect");
-            if let Err(e) = pacer.frame_written(writer, &shutdown) {
+            if let Err(e) = pacer.frame_written(&mut writer, &shutdown) {
                 tracing::warn!(error = %e, "re-subscribe burst flush failed; treating socket as broken and reconnecting");
                 pending_drop = Some(disconnect);
                 continue 'session;
@@ -1874,32 +1880,13 @@ where
                 break 'session;
             }
         }
-        if !subs_snapshot.is_empty() || !full_subs_snapshot.is_empty() {
-            // The trailing flush covers the final partial burst the pacer did
-            // not flush. A failure here means the socket broke after the last
-            // write, so escalate to reconnect rather than continuing onto a
-            // session whose replay never reached the server.
-            if let Err(e) = writer.flush() {
-                tracing::warn!(error = %e, "re-subscribe batch flush failed; treating socket as broken and reconnecting");
-                pending_drop = Some(disconnect);
-                continue 'session;
-            }
-        }
 
         // Drain any commands that queued up during reconnection (subscribe, ping, etc.)
         // and send them over the new connection.
         loop {
             match cmd_rx.try_recv() {
                 Ok(IoCommand::WriteFrame { code, payload }) => {
-                    let writer = reader.get_mut();
-                    // Always-batched: only the PING heartbeat flushes; queued control
-                    // frames coalesce until the next ping.
-                    let result = if code == StreamMsgType::Ping {
-                        write_raw_frame(writer, code, &payload)
-                    } else {
-                        write_raw_frame_no_flush(writer, code, &payload)
-                    };
-                    if let Err(e) = result {
+                    if let Err(e) = write_raw_frame_no_flush(&mut writer, code, &payload) {
                         // The freshly reconnected socket is already broken if
                         // the queued-command drain cannot write. Re-enter the
                         // reconnect loop so recovery is driven the same way the
@@ -1916,13 +1903,13 @@ where
                 }
                 Ok(IoCommand::Shutdown) => {
                     let stop_payload = protocol::build_stop_payload();
-                    let writer = reader.get_mut();
                     // Best-effort STOP on the reconnect-path queued
                     // command drain. Mirror the diagnostic treatment in
                     // the primary shutdown branch above: log the error so
                     // half-closed sockets and kernel buffer exhaustion
                     // are observable in traces.
-                    if let Err(e) = write_raw_frame(writer, StreamMsgType::Stop, &stop_payload) {
+                    if let Err(e) = write_raw_frame(&mut writer, StreamMsgType::Stop, &stop_payload)
+                    {
                         tracing::warn!(
                             error = %e,
                             "failed to send STOP frame on reconnect-path shutdown"
@@ -1939,21 +1926,30 @@ where
             }
         }
 
+        // The final partial burst, which the pacer did not flush, leaves with
+        // the queued frames. A failure here means the socket broke after the
+        // last write, so escalate to reconnect rather than continuing onto a
+        // session whose replay never reached the server.
+        if let Err(e) = writer.flush() {
+            tracing::warn!(error = %e, "re-subscribe batch flush failed; treating socket as broken and reconnecting");
+            pending_drop = Some(disconnect);
+            continue 'session;
+        }
+
         if shutdown.load(Ordering::Relaxed) {
             break 'session;
         }
 
         // Replay is proven on the fresh socket: re-subscribe and the
-        // queued-command drain both wrote without error (control frames
-        // flush on the next ping; a broken socket surfaces on the write). ONLY
-        // now is the session marked live and the success announced. Doing
-        // this here (rather than right after login) is the invariant that
-        // keeps a socket which accepted the login but broke on the next
-        // write from ever looking live: on any replay/drain failure above
-        // the code re-enters reconnect with `authenticated` still `false`,
-        // so `decode_frame` and the command path never treat the broken
-        // socket as authenticated, and no `LoginSuccess` / `Reconnected`
-        // is published for a session the replay disproved.
+        // queued-command drain were both flushed without error. ONLY now is
+        // the session marked live and the success announced. Doing this here
+        // (rather than right after login) is the invariant that keeps a
+        // socket which accepted the login but broke on the next write from
+        // ever looking live: on any replay/drain failure above the code
+        // re-enters reconnect with `authenticated` still `false`, so
+        // `decode_frame` and the command path never treat the broken socket
+        // as authenticated, and no `LoginSuccess` / `Reconnected` is
+        // published for a session the replay disproved.
         authenticated.store(true, Ordering::Release);
         // The handshake + replay just exchanged frames — feed the
         // staleness clock so `millis_since_last_event()` reflects the live
@@ -2332,6 +2328,15 @@ fn is_read_timeout(e: &Error) -> bool {
         Error::Io(io_err) => super::framing::is_transient_read(io_err),
         _ => false,
     }
+}
+
+/// Send the gathered `frames` in one write; nothing when there are none.
+fn send_all<W: Write>(writer: &mut W, frames: &[u8]) -> Result<(), Error> {
+    if !frames.is_empty() {
+        writer.write_all(frames)?;
+        writer.flush()?;
+    }
+    Ok(())
 }
 
 /// The I/O error kind a failed write reports to the user.
