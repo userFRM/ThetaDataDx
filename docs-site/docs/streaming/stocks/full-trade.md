@@ -7,7 +7,7 @@ description: "Every trade across all stocks in one subscription."
 
 # Stock Full Trades
 
-Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers three events, not just the trade: a `Quote` (the last BBO), an `Ohlcvc` bar, and then the `Trade` print itself. Read the symbol off each event's `contract`.
+Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers more than the trade: a `Quote` (the last BBO) before each `Trade` print, and an `Ohlcvc` bar before the first. Read the symbol off each event's `contract`.
 
 The snippets below assume a connected client with streaming started; see [Getting Started](/streaming/) for the connect-and-stream ladder.
 
@@ -149,7 +149,7 @@ websocat ws://127.0.0.1:25520/v1/events
 
 ## What the stream delivers
 
-This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last BBO) and the `Ohlcvc` bar are sent automatically before the trade occurs, then the `Trade` follows. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
+This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last BBO) is sent automatically before each trade and the `Ohlcvc` bar before the contract's first, then the `Trade` follows. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
 
 **Per-contract sequence**
 
@@ -162,7 +162,7 @@ trade  QQQ  price, size, exchange, condition
 
 ## OHLC bars
 
-The `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract before its trade, and you do not subscribe to them separately.
+The `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract, before its first trade and with that trade counted, and you do not subscribe to them separately. No further bar follows, so add the later trades to it if you need a current one. The [local server's WebSocket](/server/websocket) does that and sends the current bar before each trade.
 
 ## Before you subscribe
 

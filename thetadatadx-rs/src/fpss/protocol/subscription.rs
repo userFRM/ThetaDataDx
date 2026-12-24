@@ -93,8 +93,8 @@ impl SubscriptionKind {
     /// drops the row), matching the Python / TypeScript projections. This
     /// is about subscription shape, not the data carried: a `full_trades`
     /// subscription still delivers quote and OHLC messages — the last
-    /// BBO/NBBO and a bar are broadcast for each traded contract before its
-    /// trade — surfaced as `Quote` and `Ohlcvc` events.
+    /// BBO/NBBO is broadcast before each trade, and a bar before a
+    /// contract's first — surfaced as `Quote` and `Ohlcvc` events.
     #[must_use]
     pub fn full_kind_str(self) -> Option<&'static str> {
         match self {
@@ -136,8 +136,8 @@ pub(crate) enum PendingSub {
 /// Quote subscription — a quote-only feed is addressed per-contract.
 /// This constrains what you can subscribe to, not what a full-stream
 /// subscription delivers: a full-trade subscription carries quote, OHLC,
-/// and trade messages for each traded contract (the last BBO/NBBO and a
-/// bar precede the trade), surfaced as `Quote`, `Ohlcvc`, and `Trade`
+/// and trade messages for each traded contract (the last BBO/NBBO
+/// precedes each trade, and a bar a contract's first), surfaced as `Quote`, `Ohlcvc`, and `Trade`
 /// events. Modeling the subscription asymmetry as a dedicated enum keeps
 /// "give me every option trade" and "give me every quote on this
 /// contract" from looking interchangeable on the public surface.

@@ -168,7 +168,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/stocks/full-trade",
         title: "Stock Full Trades",
         description: "Every trade across all stocks in one subscription.",
-        prose: "Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers three events, not just the trade: a `Quote` (the last BBO), an `Ohlcvc` bar, and then the `Trade` print itself. Read the symbol off each event's `contract`.",
+        prose: "Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers more than the trade: a `Quote` (the last BBO) before each `Trade` print, and an `Ohlcvc` bar before the first. Read the symbol off each event's `contract`.",
         event: "Trade",
         rust_sub: "SecType::Stock.full_trades()",
         python_sub: "SecType.STOCK.full_trades()",
@@ -261,7 +261,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/options/full-trade",
         title: "Option Full Trades",
         description: "Every option trade across all underlyings in one subscription.",
-        prose: "Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) and an `Ohlcvc` bar arrive before the `Trade` print, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.",
+        prose: "Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) arrives before the `Trade` print, with an `Ohlcvc` bar before the contract's first one, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.",
         event: "Trade",
         rust_sub: "SecType::Option.full_trades()",
         python_sub: "SecType.OPTION.full_trades()",
@@ -578,8 +578,9 @@ fn full_trade_delivery(spec: &StreamSpec) -> String {
     let _ = write!(
         out,
         "This is not a trade-only feed. For every traded contract the stream delivers three event \
-         types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last {book}) and \
-         the `Ohlcvc` bar are sent automatically before the trade occurs, then the `Trade` follows.{after} \
+         types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last {book}) is \
+         sent automatically before each trade and the `Ohlcvc` bar before the contract's first, then \
+         the `Trade` follows.{after} \
          Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract \
          identity off every event's `contract`.\n\n",
     );
@@ -609,7 +610,7 @@ fn full_trade_delivery(spec: &StreamSpec) -> String {
     // OHLC behavior: the server sends one bar per traded contract,
     // automatically, ahead of the trade — no subscription, no toggle.
     out.push_str(
-        "## OHLC bars\n\nThe `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract before its trade, and you do not subscribe to them separately.\n\n",
+        "## OHLC bars\n\nThe `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract, before its first trade and with that trade counted, and you do not subscribe to them separately. No further bar follows, so add the later trades to it if you need a current one. The [local server's WebSocket](/server/websocket) does that and sends the current bar before each trade.\n\n",
     );
 
     // Caveats carried from ThetaData's reference that apply to the request.
