@@ -134,10 +134,9 @@ impl MarketDataClient {
     /// The client is ready as soon as both are done; a failed login is
     /// reported without waiting for the channel. The other channels of the
     /// client's pool, one per concurrent request, are opened in the
-    /// background; a failure there does not fail the connect, and the
-    /// request that needs such a channel dials it again.
-    /// A request that needs a channel not open yet opens it, and its
-    /// deadline, if it has one, includes that.
+    /// background, and a failure there does not fail the connect. A
+    /// request that finds the open channels busy opens another itself, and
+    /// its deadline, if it has one, includes that.
     ///
     /// The FPSS (real-time streaming) connection is not established here;
     /// this constructor covers only the MDDS market-data-data channel.
@@ -198,11 +197,7 @@ impl MarketDataClient {
 
         let pool_size = effective_pool_size(&config, &auth_resp);
         let channels = ChannelPool::open_from(first_channel?, pool_size);
-        tracing::info!(
-            pool_size,
-            "MDDS channel pool ready (1 of {} h2 connections open)",
-            pool_size
-        );
+        tracing::info!(pool_size, "MDDS channel pool ready (1 h2 connection open)");
 
         let mut query_parameters = HashMap::new();
         // QueryInfo always includes `"client": "terminal"`.

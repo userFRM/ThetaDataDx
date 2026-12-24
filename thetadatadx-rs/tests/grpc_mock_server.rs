@@ -1238,10 +1238,10 @@ async fn request(pool: &ChannelPool) -> Result<(), ChannelError> {
     collect(stream).await.map(drop)
 }
 
-/// Requests sent one after another go round the pool, whatever the state of
-/// its connections: a retry leaves a connection that is open but does not
-/// serve, and none sits unused until the network forgets it. A member whose
-/// connection has ended keeps its turn, and dials again when it comes.
+/// Requests sent one after another go round the pool: a retry leaves a
+/// connection that is open but does not serve, and none sits unused until the
+/// network forgets it. A member whose connection has ended keeps its turn and
+/// dials again; once it cannot be opened, the others serve instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_pool_goes_round_its_members() {
     let mut mocks = Vec::new();
@@ -1256,13 +1256,15 @@ async fn channel_pool_goes_round_its_members() {
     }
     let pool = ChannelPool::from_channels(channels);
 
-    // Member 3 is the only one left with a connection.
+    // Member 3 is the only one left with a server.
     mocks.drain(..3);
-    let mut served = 0;
-    for _ in 0..8 {
-        served += usize::from(request(&pool).await.is_ok());
+    let mut served = Vec::new();
+    for _ in 0..12 {
+        served.push(request(&pool).await.is_ok());
     }
-    assert_eq!(served, 2, "every member must get its turn");
+    assert_eq!(served[..4], [false, false, false, true], "one turn each");
+    // By the third round every other member has failed to dial.
+    assert_eq!(served[8..], [true; 4], "an idle open channel must serve");
 }
 
 /// A market-data server for a whole client: it takes any number of

@@ -481,10 +481,11 @@ impl Channel {
         }
     }
 
-    /// Whether a dial of the channel has finished, successful or not. Until
-    /// then a request would wait for its first connection.
-    pub(crate) fn is_dialled(&self) -> bool {
-        lock(&self.transport.shared.dialled).completed > 0
+    /// Whether the last dial of the channel succeeded. The connection may
+    /// have ended since.
+    pub(crate) fn is_opened(&self) -> bool {
+        let dialled = lock(&self.transport.shared.dialled);
+        dialled.completed > 0 && dialled.last_error.is_none()
     }
 
     /// Per-frame decode ceiling honoured by every RPC dispatched on
