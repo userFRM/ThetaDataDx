@@ -25,7 +25,8 @@ homepage = "https://github.com/userFRM/ThetaDataDx"
 repository = "https://github.com/userFRM/ThetaDataDx"
 
 # What ships as a binary is built here: the server, the MCP server, the C
-# library, the Python wheel and the Node addon.
+# library, the Python wheel and the Node addon. Cargo leaves `lto` out for the
+# C library, which is also built as an `rlib` for its own tests.
 [profile.release]
 codegen-units = 1
 lto = "thin"
