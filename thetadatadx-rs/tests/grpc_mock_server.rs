@@ -1226,47 +1226,6 @@ async fn channel_pool_distributes_across_members() {
     drop(leases);
 }
 
-/// Run one request through the pool.
-async fn request(pool: &ChannelPool) -> Result<(), ChannelError> {
-    let stream = pool
-        .next()
-        .server_streaming::<DataValueList, ResponseData>(
-            "/BetaEndpoints.BetaThetaTerminal/GetStockListSymbols",
-            empty_request(),
-        )
-        .await?;
-    collect(stream).await.map(drop)
-}
-
-/// Requests sent one after another go round the pool: a retry leaves a
-/// connection that is open but does not serve, and none sits unused until the
-/// network forgets it. A member whose connection has ended keeps its turn and
-/// dials again; once it cannot be opened, the others serve instead.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn channel_pool_goes_round_its_members() {
-    let mut mocks = Vec::new();
-    let mut channels = Vec::new();
-    for _ in 0..4 {
-        let mock = MockServer::spawn(vec![make_response_data(&["AAPL"])], 0).await;
-        let channel = Channel::connect_h2c("127.0.0.1", mock.addr.port())
-            .await
-            .expect("h2c connect");
-        channels.push(channel);
-        mocks.push(mock);
-    }
-    let pool = ChannelPool::from_channels(channels);
-
-    // Member 3 is the only one left with a server.
-    mocks.drain(..3);
-    let mut served = Vec::new();
-    for _ in 0..12 {
-        served.push(request(&pool).await.is_ok());
-    }
-    assert_eq!(served[..4], [false, false, false, true], "one turn each");
-    // By the third round every other member has failed to dial.
-    assert_eq!(served[8..], [true; 4], "an idle open channel must serve");
-}
-
 /// A market-data server for a whole client: it takes any number of
 /// connections, answers every request with an empty response and
 /// publishes how many connections it has accepted.
@@ -1355,7 +1314,7 @@ async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
     let send = |requests: usize| {
         join_all((0..requests).map(|_| client.stock_list_symbols().into_future()))
     };
-    // One of these picks the channel the pool is dialling.
+    // More requests than open channels: the rest wait for theirs.
     for response in send(POOL).await {
         response.expect("a request sent straight after connect");
     }
@@ -1364,13 +1323,10 @@ async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
         .await
         .expect("the pool must open its other channels without a request")
         .expect("the server is running");
-    // One request per channel, so every channel is connected by the end.
+    // One request per channel.
     for response in send(POOL).await {
         response.expect("a request on every channel");
     }
-    // A channel dialled twice would open its second connection with the next
-    // slots of the connection budget, one every 250 ms.
-    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(
         *accepted.borrow(),
         1 + POOL,

@@ -24,22 +24,51 @@
 //! same `Arc<Channel>` handle the picker returned remains valid.
 
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use super::channel::{Channel, InFlightToken};
 
-/// Least-loaded pool of [`Channel`]s.
+/// Least-loaded pool of pre-opened [`Channel`]s.
 #[derive(Clone)]
 pub struct ChannelPool {
     inner: Arc<PoolInner>,
 }
 
+/// Pause after a failed dial of a pool that is still opening its channels.
+/// The vendor blocks an address that connects too often, for up to an hour.
+const REOPEN_PAUSE: Duration = Duration::from_secs(30);
+
 struct PoolInner {
-    channels: Vec<Arc<Channel>>,
-    /// The next turn. A turn is a channel's index modulo the pool size, and
-    /// the next one comes after the channel picked last.
+    /// A slot per channel, filled in order as the channels connect.
+    channels: Vec<OnceLock<Arc<Channel>>>,
+    /// Round-robin cursor for tie-breaking. Wraps at `usize::MAX` —
+    /// the modulo by `channels.len()` makes the wraparound transparent
+    /// to callers.
+    ///
+    /// Seeded with a per-process random offset (see [`seeded_cursor`])
+    /// rather than `0`: with a zero seed, every freshly-started
+    /// process pins its first RPC to channel index 0 — i.e. the same
+    /// upstream connection across an entire fleet restarting after an
+    /// outage. The random offset spreads first-RPC fan-out across the
+    /// channel set immediately.
     cursor: AtomicUsize,
+}
+
+impl PoolInner {
+    /// Number of channels that have joined the pool.
+    fn opened(&self) -> usize {
+        self.channels
+            .partition_point(|channel| channel.get().is_some())
+    }
+
+    /// Channel `idx`, which must be below [`Self::opened`].
+    fn channel(&self, idx: usize) -> &Arc<Channel> {
+        self.channels[idx].get().expect("the channel has joined")
+    }
 }
 
 impl ChannelPool {
@@ -56,8 +85,11 @@ impl ChannelPool {
             !channels.is_empty(),
             "ChannelPool must hold at least one Channel"
         );
-        let channels: Vec<Arc<Channel>> = channels.into_iter().map(Arc::new).collect();
-        let cursor = AtomicUsize::new(0);
+        let channels: Vec<_> = channels
+            .into_iter()
+            .map(|channel| OnceLock::from(Arc::new(channel)))
+            .collect();
+        let cursor = seeded_cursor(channels.len());
         Self {
             inner: Arc::new(PoolInner { channels, cursor }),
         }
@@ -65,30 +97,39 @@ impl ChannelPool {
 
     /// Pool of `size` channels to the server `first` is connected to.
     ///
-    /// The other channels are dialled one after another on a task of
-    /// their own, so the caller can use `first` at once. A request that
-    /// picks a channel the task has not reached yet dials it, and one
-    /// that picks the channel being dialled waits for that dial. The
-    /// task holds the pool weakly, so once the pool is gone it ends after
-    /// the dial it is on.
-    pub(crate) fn open_from(first: Channel, size: usize) -> Self {
-        let mut channels = vec![first];
-        while channels.len() < size {
-            channels.push(channels[0].unopened_sibling());
-        }
-        let pool = Self::from_channels(channels);
-        let inner = Arc::downgrade(&pool.inner);
+    /// The others are opened one after another on a task of their own. Each
+    /// joins the pool once it is connected and adds a permit to `requests`,
+    /// so there is a channel for every request let through and none of them
+    /// waits for a dial. The task holds the pool weakly and ends with it.
+    pub(crate) fn open_from(first: Channel, size: usize, requests: Arc<Semaphore>) -> Self {
+        let mut channels = vec![OnceLock::from(Arc::new(first))];
+        channels.resize_with(size, OnceLock::new);
+        let cursor = seeded_cursor(size);
+        let inner = Arc::new(PoolInner { channels, cursor });
+        let pool = Arc::downgrade(&inner);
         tokio::spawn(async move {
             let mut idx = 1;
-            while let Some(channel) = inner
-                .upgrade()
-                .and_then(|pool| pool.channels.get(idx).cloned())
-            {
-                channel.open().await;
+            while idx < size {
+                let Some(channel) = pool.upgrade().map(|pool| pool.channel(0).sibling()) else {
+                    return;
+                };
+                if let Err(e) = channel.open().await {
+                    tracing::warn!(error = %e, open = idx, size, "opening a market-data channel failed, will retry");
+                    tokio::time::sleep(REOPEN_PAUSE).await;
+                    continue;
+                }
+                let Some(pool) = pool.upgrade() else { return };
+                pool.channels[idx].get_or_init(|| Arc::new(channel));
+                requests.add_permits(1);
                 idx += 1;
             }
         });
-        pool
+        Self { inner }
+    }
+
+    /// Whether some channels of the pool are still to be opened.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.inner.opened() < self.size()
     }
 
     /// Number of channels in the pool. The pool is sized at connect time
@@ -130,7 +171,7 @@ impl ChannelPool {
     #[doc(hidden)]
     #[must_use]
     pub fn member_for_test(&self, idx: usize) -> &Arc<Channel> {
-        &self.inner.channels[idx]
+        self.inner.channel(idx)
     }
 
     /// Pick the next channel for an outbound RPC.
@@ -146,11 +187,8 @@ impl ChannelPool {
     /// lease derefs to `&Arc<Channel>` so existing dispatch shapes
     /// keep working unchanged.
     ///
-    /// Picks the channel with the fewest in-flight streams, of
-    /// equals one whose last dial succeeded, breaking ties via the
-    /// round-robin cursor. A channel whose connection has ended since
-    /// keeps its turn and dials again; one that could not be opened is
-    /// left to a request that finds the others busy. This avoids the
+    /// Picks the channel with the fewest in-flight streams,
+    /// breaking ties via the round-robin cursor. This avoids the
     /// head-of-line blocking that strict round-robin would create
     /// when one channel is slow / saturated (e.g. holding a long
     /// server-streaming response) and the others still have h2
@@ -165,49 +203,84 @@ impl ChannelPool {
     ///   2. Inside [`Channel::server_streaming`], when the open
     ///      path commits — covers the entire RPC lifetime.
     ///
-    /// Each reservation has a matching decrement: the lease's when the
-    /// caller drops it, the stream's when the response ends.
+    /// Each reservation has a matching decrement: the lease drops after
+    /// dispatch is constructed, and the resulting `ServerStreaming` drops
+    /// after the response stream ends. A live dispatched RPC therefore carries
+    /// a net commitment of 1 until stream end, with a brief peak of 2 while
+    /// the handoff from lease to stream is in flight.
     ///
     /// Relaxed ordering on the counter is sufficient — the pool's
     /// pick is a load-balancing hint, not a correctness barrier,
     /// so a slightly stale read is acceptable.
     pub fn next(&self) -> ChannelLease<'_> {
-        let len = self.inner.channels.len();
-        // Every call starts at a turn of its own, so calls made at the same
-        // moment do not all reach for the same channel.
-        let start = self.inner.cursor.fetch_add(1, Ordering::Relaxed);
+        let len = self.inner.opened();
+        let cursor = self.inner.cursor.fetch_add(1, Ordering::Relaxed);
+        // Single-member pool: skip the load-balancing scan; the one
+        // channel is the only choice regardless of saturation.
+        if len == 1 {
+            let channel = self.inner.channel(0);
+            let token = channel.reserve_in_flight();
+            return ChannelLease {
+                channel,
+                _token: token,
+            };
+        }
 
         // Bounded CAS-retry; on exhaustion, degrade to round-robin commit.
         const PICK_RETRY: usize = 4;
         for _ in 0..PICK_RETRY {
-            let (turn, best_count) = (0..len)
-                .map(|offset| start.wrapping_add(offset))
-                .map(|turn| (turn, self.inner.channels[turn % len].in_flight_count()))
-                .min_by_key(|&(turn, count)| (count, !self.inner.channels[turn % len].is_opened()))
-                .expect("a pool holds at least one channel");
-            let channel = &self.inner.channels[turn % len];
-            // A failure means another task committed a reservation between
-            // the scan and this commit: scan again.
-            if let Ok(token) = channel.try_reserve_in_flight(best_count) {
-                self.inner
-                    .cursor
-                    .fetch_max(turn.wrapping_add(1), Ordering::Relaxed);
-                return ChannelLease {
-                    channel,
-                    _token: token,
-                };
+            let mut best_idx: usize = cursor % len;
+            let mut best_count: usize = self.inner.channel(best_idx).in_flight_count();
+            for offset in 1..len {
+                let idx = (cursor.wrapping_add(offset)) % len;
+                let count = self.inner.channel(idx).in_flight_count();
+                if count < best_count {
+                    best_idx = idx;
+                    best_count = count;
+                }
+            }
+            let channel = self.inner.channel(best_idx);
+            match channel.try_reserve_in_flight(best_count) {
+                Ok(token) => {
+                    return ChannelLease {
+                        channel,
+                        _token: token,
+                    };
+                }
+                Err(_actual_prior) => {
+                    // Lost the race — another task committed a
+                    // reservation between our scan and our commit.
+                    // Loop body re-scans with a fresh snapshot.
+                    continue;
+                }
             }
         }
         // Retry budget exhausted: degrade to round-robin pick and
         // commit unconditionally. The picker is a load-balancing
         // hint, not a correctness barrier, so accepting a sub-
         // optimal pick beats spinning.
-        let channel = &self.inner.channels[start % len];
+        let idx = cursor % len;
+        let channel = self.inner.channel(idx);
         ChannelLease {
             channel,
             _token: channel.reserve_in_flight(),
         }
     }
+}
+
+/// Build the pool's round-robin cursor with a per-instance random
+/// starting offset in `[0, len)`.
+///
+/// The cursor is a `usize` that only ever increments; callers reduce
+/// it modulo `channels.len()`, so any starting offset is equivalent to
+/// rotating the channel order. Randomising the rotation per pool
+/// instance spreads each process's first RPCs across the channel set
+/// instead of pinning them to index 0 — without it, a fleet restarting
+/// together after an outage lands its entire first burst on the same
+/// upstream connection.
+fn seeded_cursor(len: usize) -> AtomicUsize {
+    use rand::RngExt;
+    AtomicUsize::new(rand::rng().random_range(0..len.max(1)))
 }
 
 /// Pre-dispatch reservation on a pooled [`Channel`].
@@ -272,34 +345,25 @@ mod tests {
         let _ = ChannelPool::from_channels(Vec::new());
     }
 
-    /// Channels not opened yet, or whose dial failed, are passed over while
-    /// others are idle, and the opened ones share the requests evenly, so a
-    /// retry leaves one that does not serve.
-    #[tokio::test]
-    async fn the_opened_channels_take_turns() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut channels = Vec::new();
-        for _ in 0..2 {
-            let channel = Channel::connect_h2c_tuned(
-                "127.0.0.1",
-                port,
-                1024,
-                crate::grpc::channel::ChannelTuning::default(),
-                std::time::Duration::from_secs(5),
-            );
-            channels.push(channel.await.unwrap());
+    /// The cursor seed must stay inside `[0, len)` so the very first
+    /// `next()` pick is a valid index, and repeated pool constructions
+    /// must not all land on the same offset (the offset is the whole
+    /// point of the seed).
+    #[test]
+    fn seeded_cursor_offsets_spread_within_bounds() {
+        let len = 8;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let cursor = seeded_cursor(len);
+            let offset = cursor.load(Ordering::Relaxed);
+            assert!(offset < len, "seed offset must be reduced modulo len");
+            seen.insert(offset);
         }
-        for _ in 0..6 {
-            channels.push(channels[0].unopened_sibling());
-        }
-        drop(listener);
-        channels[2].open().await;
-        let pool = ChannelPool::from_channels(channels);
-
-        for turn in 0..6 {
-            let lease = pool.next();
-            assert!(Arc::ptr_eq(&lease, &pool.inner.channels[turn % 2]));
-        }
+        assert!(
+            seen.len() > 1,
+            "64 pool constructions must not all seed the same cursor offset"
+        );
+        // Degenerate single-channel pool: offset must be 0.
+        assert_eq!(seeded_cursor(1).load(Ordering::Relaxed), 0);
     }
 }

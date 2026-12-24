@@ -434,7 +434,7 @@ impl Channel {
         };
         let transport = Transport::new(connector, tuning, connect_timeout);
         transport
-            .sender()
+            .dial()
             .await
             .map_err(|e| classify_connect_error(host, port, &*e))?;
         Ok(Self {
@@ -457,8 +457,8 @@ impl Channel {
     }
 
     /// Another channel to the same server with the same settings, not
-    /// connected yet: [`Self::open`] or its first RPC dials it.
-    pub(crate) fn unopened_sibling(&self) -> Self {
+    /// connected yet.
+    pub(crate) fn sibling(&self) -> Self {
         let shared = &self.transport.shared;
         Self {
             transport: Transport::with_http2(
@@ -472,20 +472,9 @@ impl Channel {
         }
     }
 
-    /// Dial the channel unless it is connected, sharing a dial already in
-    /// progress. A failure is only logged: the next RPC on the channel
-    /// dials again and reports its own error.
-    pub(crate) async fn open(&self) {
-        if let Err(e) = self.transport.sender().await {
-            tracing::debug!(error = %e, "opening a gRPC channel failed");
-        }
-    }
-
-    /// Whether the last dial of the channel succeeded. The connection may
-    /// have ended since.
-    pub(crate) fn is_opened(&self) -> bool {
-        let dialled = lock(&self.transport.shared.dialled);
-        dialled.completed > 0 && dialled.last_error.is_none()
+    /// Connect a [`Self::sibling`].
+    pub(crate) async fn open(&self) -> Result<(), BoxError> {
+        self.transport.dial().await.map(drop)
     }
 
     /// Per-frame decode ceiling honoured by every RPC dispatched on

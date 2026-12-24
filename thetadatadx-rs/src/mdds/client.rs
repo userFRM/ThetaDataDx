@@ -109,7 +109,8 @@ pub struct MarketDataClient {
     /// response (see `effective_pool_size`). The server enforces the
     /// account's real concurrent-request allowance; a client that fires
     /// past it sees `ResourceExhausted`, which the retry shell backs off
-    /// and replays.
+    /// and replays. While the pool is opening, it holds a permit per open
+    /// channel.
     pub(crate) request_semaphore: Arc<tokio::sync::Semaphore>,
     /// Per-asset subscription tiers captured from the Nexus auth response.
     /// `None` for asset classes the auth response omits or for unknown
@@ -133,10 +134,9 @@ impl MarketDataClient {
     ///
     /// The client is ready as soon as both are done; a failed login is
     /// reported without waiting for the channel. The other channels of the
-    /// client's pool, one per concurrent request, are opened in the
-    /// background, and a failure there does not fail the connect. A
-    /// request that finds the open channels busy opens another itself, and
-    /// its deadline, if it has one, includes that.
+    /// client's pool, one per concurrent request, open in the background, and
+    /// the client runs as many requests at once as channels are open. One
+    /// that cannot be opened does not fail the connect and is tried again.
     ///
     /// The FPSS (real-time streaming) connection is not established here;
     /// this constructor covers only the MDDS market-data-data channel.
@@ -196,22 +196,18 @@ impl MarketDataClient {
         );
 
         let pool_size = effective_pool_size(&config, &auth_resp);
-        let channels = ChannelPool::open_from(first_channel?, pool_size);
+        // The request semaphore must match the open channels, so an
+        // in-flight RPC can never claim a permit before there's a channel
+        // free to carry it: one now, and one more with every channel that
+        // joins the pool, up to `pool_size`.
+        let request_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+        let channels =
+            ChannelPool::open_from(first_channel?, pool_size, Arc::clone(&request_semaphore));
         tracing::info!(pool_size, "MDDS channel pool ready (1 h2 connection open)");
 
         let mut query_parameters = HashMap::new();
         // QueryInfo always includes `"client": "terminal"`.
         query_parameters.insert("client".to_string(), "terminal".to_string());
-
-        // The request semaphore must match the resolved channel pool
-        // size so the (N+1)-th in-flight RPC can never claim a permit
-        // before there's a channel free to carry it. `pool_size`
-        // already reflects the override-or-tier-default resolution from
-        // `effective_pool_size`; reusing it keeps the semaphore and the
-        // channel count strictly coupled.
-        let request_semaphore = Arc::new(tokio::sync::Semaphore::new(pool_size));
-
-        tracing::debug!(pool_size, "request semaphore initialized");
 
         let stock_tier = auth_resp
             .user
@@ -352,7 +348,9 @@ impl MarketDataClient {
     /// non-blocking: a free permit (the pool has headroom, e.g.
     /// `shard_concurrency` below the pool size) is taken and the call
     /// proceeds as normal; an exhausted pool fails fast with
-    /// [`Error::HandlerReentrancy`] instead of deadlocking the stream.
+    /// [`Error::HandlerReentrancy`] instead of deadlocking the stream. A
+    /// pool still opening its channels is about to add permits, so there
+    /// the call waits as long as a channel may take to open.
     /// Outside a handler this is the plain semaphore wait.
     pub(crate) async fn acquire_request_permit(
         &self,
@@ -360,6 +358,13 @@ impl MarketDataClient {
         if self.in_delivery_handler() {
             return match self.request_semaphore.try_acquire() {
                 Ok(permit) => Ok(permit),
+                Err(tokio::sync::TryAcquireError::NoPermits) if self.channels.is_opening() => {
+                    let limit = Duration::from_secs(self.config.market_data.connect_timeout_secs);
+                    match tokio::time::timeout(limit, self.request_semaphore.acquire()).await {
+                        Ok(Ok(permit)) => Ok(permit),
+                        _ => Err(Error::HandlerReentrancy),
+                    }
+                }
                 Err(tokio::sync::TryAcquireError::NoPermits) => Err(Error::HandlerReentrancy),
                 Err(tokio::sync::TryAcquireError::Closed) => {
                     Err(Error::config_internal("request semaphore closed"))
