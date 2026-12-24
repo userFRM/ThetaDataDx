@@ -42,7 +42,6 @@ use std::time::{Duration, Instant};
 use disruptor::{
     EventPoller, RingBufferFull, Sequence, SingleProducerBarrier, build_single_producer,
 };
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::tdbe::types::enums::{RemoveReason, StreamMsgType, StreamResponseType};
@@ -67,19 +66,32 @@ use super::ring::{
     self, AdaptiveWaitStrategy, RingCursors, RingEvent, RingProducer, SequencedProducer,
 };
 
-/// Reference-counted tracked set, keyed by `(kind, key)` and kept in subscribe
-/// order. Each value is `(count, generation)`: the `u32` counts the subscribes
+/// Reference-counted tracked set, keyed by `(kind, key)`. Each value is
+/// `(count, generation)`: the `u32` counts the subscribes
 /// (in-flight or live) that reference the identity, so a rollback of one unsent
 /// subscribe can never remove an entry another concurrent subscribe put on the
 /// wire; the `u64` is a fresh monotonic generation stamped whenever the entry is
 /// created (count 0 -> 1), so an unsubscribe + re-subscribe of the same identity
 /// yields a distinguishable new instance the reconnect replay can detect. The
 /// entry is present iff its count is at least one; `active_subscriptions()`
-/// reports it once regardless of count. Keyed so a subscribe finds its entry
-/// in constant time: a linear scan made a bulk subscribe over a whole option
-/// chain quadratic.
+/// reports it once regardless of count. A map in no particular order, so a
+/// subscribe or an unsubscribe over a whole option chain costs the same per
+/// contract as over one; read it through [`in_subscribe_order`].
 pub(in crate::fpss) type TrackedSet<T> =
-    IndexMap<(super::protocol::SubscriptionKind, T), (u32, u64)>;
+    HashMap<(super::protocol::SubscriptionKind, T), (u32, u64)>;
+
+/// The tracked identities with their generations, oldest subscribe first. The
+/// generation is stamped under the set's own lock, so it is the subscribe order.
+pub(in crate::fpss) fn in_subscribe_order<T: Clone>(
+    subs: &TrackedSet<T>,
+) -> Vec<((super::protocol::SubscriptionKind, T), u64)> {
+    let mut entries: Vec<_> = subs
+        .iter()
+        .map(|(id, &(_, generation))| (id.clone(), generation))
+        .collect();
+    entries.sort_unstable_by_key(|&(_, generation)| generation);
+    entries
+}
 
 /// The per-contract [`TrackedSet`].
 pub(in crate::fpss) type ActiveSubs = Arc<Mutex<TrackedSet<Contract>>>;
@@ -300,7 +312,7 @@ where
     active
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .shift_remove(&(kind, key.clone()));
+        .remove(&(kind, key.clone()));
     evict_pending_for_identity(&mut pending, identity);
     Ok(())
 }
@@ -364,7 +376,7 @@ pub(in crate::fpss) fn dec_active<T: Hash + Eq + Clone>(
     if let Some((refs, _)) = subs.get_mut(&id) {
         *refs -= 1;
         if *refs == 0 {
-            subs.shift_remove(&id);
+            subs.remove(&id);
         }
     }
 }
@@ -1750,7 +1762,7 @@ where
                 for (refs, _) in subs.values_mut() {
                     *refs = 1;
                 }
-                subs.clone()
+                in_subscribe_order(&subs)
             };
             let full_subs_snapshot = {
                 let mut full = active_full_subs
@@ -1759,7 +1771,7 @@ where
                 for (refs, _) in full.values_mut() {
                     *refs = 1;
                 }
-                full.clone()
+                in_subscribe_order(&full)
             };
             // Discard every command still queued from BEFORE this snapshot,
             // under the same held `pending_subs` lock. A subscribe/unsubscribe
@@ -1786,7 +1798,7 @@ where
 
         let mut pacer = ReplayPacer::new(replay_burst_size, replay_pace_ms);
         let writer = reader.get_mut();
-        for ((kind, contract), (_refs, snapshot_gen)) in &subs_snapshot {
+        for ((kind, contract), snapshot_gen) in &subs_snapshot {
             // Allocate a fresh req_id per re-subscribe so the server's
             // `ReqResponse` events on the reconnected session carry
             // correlatable ids — `-1` is indistinguishable from a
@@ -1834,7 +1846,7 @@ where
                 break 'session;
             }
         }
-        for ((kind, sec_type), (_refs, snapshot_gen)) in &full_subs_snapshot {
+        for ((kind, sec_type), snapshot_gen) in &full_subs_snapshot {
             let req_id = super::wire_req_id(next_req_id.fetch_add(1, Ordering::Relaxed));
             let payload = protocol::build_full_type_subscribe_payload(req_id, *sec_type);
             let code = kind.subscribe_code();
@@ -3567,7 +3579,7 @@ mod tests {
         let rejected = Contract::stock("AAAA");
         let accepted = Contract::stock("BBBB");
 
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([
             ((SubscriptionKind::Trade, rejected.clone()), (1, 1)),
             ((SubscriptionKind::Trade, accepted.clone()), (1, 1)),
         ])));
@@ -3640,7 +3652,7 @@ mod tests {
         use std::collections::HashMap;
 
         let contract = Contract::stock("CCCC");
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 1),
         )])));
@@ -3671,7 +3683,7 @@ mod tests {
         use std::collections::HashMap;
 
         let active_subs: ActiveSubs = Arc::default();
-        let active_full_subs: ActiveFullSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_full_subs: ActiveFullSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, SecType::Option),
             (1, 1),
         )])));
@@ -3717,6 +3729,7 @@ mod tests {
         use std::collections::HashMap;
 
         let contract = Contract::stock("AAPL");
+        let key = (SubscriptionKind::Trade, contract.clone());
         let active_subs: ActiveSubs = Arc::default();
         let pending_subs: PendingSubs = Arc::new(Mutex::new(HashMap::new()));
 
@@ -3733,7 +3746,7 @@ mod tests {
         {
             let subs = active_subs.lock().unwrap();
             assert_eq!(subs.len(), 1, "one tracked entry");
-            assert_eq!(subs[0].0, 1, "at one reference");
+            assert_eq!(subs[&key].0, 1, "at one reference");
         }
         assert!(
             pending_subs.lock().unwrap().contains_key(&1),
@@ -3754,7 +3767,7 @@ mod tests {
         {
             let subs = active_subs.lock().unwrap();
             assert_eq!(subs.len(), 1, "still one entry after a duplicate");
-            assert_eq!(subs[0].0, 2, "duplicate adds a second reference");
+            assert_eq!(subs[&key].0, 2, "duplicate adds a second reference");
         }
         assert_eq!(
             pending_subs.lock().unwrap().len(),
@@ -3781,7 +3794,7 @@ mod tests {
         .expect_err("send fails");
         {
             let subs = active_subs.lock().unwrap();
-            assert_eq!(subs[0].0, 2, "a failed send rolls its reference back");
+            assert_eq!(subs[&key].0, 2, "a failed send rolls its reference back");
         }
         let pending = pending_subs.lock().unwrap();
         assert!(
@@ -3808,7 +3821,7 @@ mod tests {
 
         let gone = Contract::stock("AAPL");
         let kept = Contract::stock("MSFT");
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([
             ((SubscriptionKind::Trade, gone.clone()), (1, 1)),
             ((SubscriptionKind::Trade, kept.clone()), (1, 1)),
         ])));
@@ -3910,7 +3923,7 @@ mod tests {
         let sub = PendingSub::Contract(SubscriptionKind::Trade, contract.clone());
 
         // Same instance (generation 7 at snapshot, still 7): correlation recorded.
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 7),
         )])));
@@ -3949,7 +3962,7 @@ mod tests {
         // Unsubscribed then re-subscribed: same identity, NEW generation (9 != 7).
         // The stale replay correlation must be skipped so a later rejection of
         // req_id 6 cannot dec_active the fresh instance.
-        let active_resub: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_resub: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 9),
         )])));

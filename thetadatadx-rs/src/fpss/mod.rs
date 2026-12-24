@@ -2645,11 +2645,13 @@ impl StreamingClient {
     /// live `(kind, contract)` is reported exactly once regardless of how many
     /// subscribes reference it.
     pub fn active_subscriptions(&self) -> Vec<(SubscriptionKind, Contract)> {
-        self.active_subs
+        let subs = self
+            .active_subs
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .map(|(kind, contract)| (*kind, contract.clone()))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        io_loop::in_subscribe_order(&subs)
+            .into_iter()
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -2658,11 +2660,13 @@ impl StreamingClient {
     pub fn active_full_subscriptions(
         &self,
     ) -> Vec<(SubscriptionKind, crate::tdbe::types::enums::SecType)> {
-        self.active_full_subs
+        let subs = self
+            .active_full_subs
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        io_loop::in_subscribe_order(&subs)
+            .into_iter()
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -3749,6 +3753,57 @@ mod full_stream_guard_tests {
             client.active_subscriptions().len(),
             1,
             "re-subscribe after unsubscribe must track exactly once"
+        );
+
+        client.shutdown();
+    }
+
+    /// Both snapshots list the subscriptions in the order they were made,
+    /// whatever was removed in between, and one made again goes to the end.
+    #[test]
+    fn active_subscriptions_keep_subscribe_order_across_removals() {
+        let client = StreamingClient::for_self_join_test(
+            0,
+            64,
+            HarnessPublishMode::BlockingPublish,
+            None,
+            |_event| {},
+        );
+        let quote = |symbol: &str| Contract::stock(symbol).quote();
+
+        for symbol in ["F", "B", "E", "A", "D", "C"] {
+            client.subscribe(quote(symbol)).expect("subscribe");
+        }
+        for symbol in ["B", "F"] {
+            client.unsubscribe(quote(symbol)).expect("unsubscribe");
+        }
+        for symbol in ["G", "B"] {
+            client.subscribe(quote(symbol)).expect("subscribe");
+        }
+        let expected = ["E", "A", "D", "C", "G", "B"]
+            .map(|symbol| (SubscriptionKind::Quote, Contract::stock(symbol)));
+        assert_eq!(client.active_subscriptions(), expected);
+
+        for sub in [
+            SecType::Stock.full_trades(),
+            SecType::Option.full_trades(),
+            SecType::Option.full_open_interest(),
+        ] {
+            client.subscribe(sub).expect("full subscribe");
+        }
+        client
+            .unsubscribe(SecType::Stock.full_trades())
+            .expect("full unsubscribe");
+        client
+            .subscribe(SecType::Stock.full_trades())
+            .expect("full re-subscribe");
+        assert_eq!(
+            client.active_full_subscriptions(),
+            [
+                (SubscriptionKind::Trade, SecType::Option),
+                (SubscriptionKind::OpenInterest, SecType::Option),
+                (SubscriptionKind::Trade, SecType::Stock),
+            ]
         );
 
         client.shutdown();
