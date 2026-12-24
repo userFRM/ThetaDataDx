@@ -1778,12 +1778,17 @@ fn parse_option_contracts_v3_accepts_numeric_expiration_real_date() {
     // Sanity check the numeric arm still produces a valid contract for
     // a real Gregorian expiration.
     let table = proto::DataTable {
-        headers: vec!["root".into(), "expiration".into()],
-        data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(20_240_229)])],
+        headers: vec!["root".into(), "expiration".into(), "strike".into()],
+        data_table: vec![row_of(vec![
+            dv_text("AAPL"),
+            dv_number(20_240_229),
+            dv_price(17_250, 8),
+        ])],
     };
     let contracts = decode::<OptionContract>(&table).unwrap();
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts[0].expiration, 20_240_229);
+    assert_eq!(contracts[0].strike, 172.5);
 }
 
 #[test]

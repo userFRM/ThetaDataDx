@@ -352,7 +352,16 @@ mod tests {
                 "price after number starts fresh",
                 wrap(&[0x10, 0x05, 0x1a, 0x02, 0x10, 0x04]),
             ),
+            (
+                "repeated timestamp merges",
+                wrap(&[0x22, 0x02, 0x08, 0x07, 0x22, 0x02, 0x10, 0x01]),
+            ),
+            ("boolean varint above one", wrap(&[0x30, 0x02])),
             ("unknown varint field", wrap(&[0x38, 0x01, 0x10, 0x02])),
+            (
+                "unknown varint field after a member",
+                wrap(&[0x10, 0x02, 0x38, 0x01]),
+            ),
             (
                 "unknown group field",
                 wrap(&[0x3b, 0x08, 0x01, 0x3c, 0x10, 0x02]),
@@ -365,6 +374,11 @@ mod tests {
             ),
             ("unknown top-level field", vec![0x18, 0x01]),
             ("number as length-delimited", wrap(&[0x12, 0x00])),
+            ("null as length-delimited", wrap(&[0x2a, 0x00])),
+            (
+                "time zone as length-delimited",
+                wrap(&[0x22, 0x02, 0x12, 0x00]),
+            ),
             ("text not UTF-8", wrap(&[0x0a, 0x01, 0xff])),
             ("header not UTF-8", vec![0x0a, 0x01, 0xff]),
             ("row length past the end", vec![0x12, 0x05, 0x0a]),
@@ -376,6 +390,14 @@ mod tests {
             ("tag zero", wrap(&[0x00, 0x01])),
             ("unmatched end group", wrap(&[0x3c])),
             (
+                "unknown groups at the table's nesting budget",
+                nested_groups(0x1b, 100),
+            ),
+            (
+                "unknown groups past the table's nesting budget",
+                nested_groups(0x1b, 101),
+            ),
+            (
                 "unknown groups at a row's nesting budget",
                 field(0x12, &nested_groups(0x13, 99)),
             ),
@@ -384,8 +406,20 @@ mod tests {
                 field(0x12, &nested_groups(0x13, 100)),
             ),
             (
+                "unknown groups at a cell's nesting budget",
+                wrap(&nested_groups(0x3b, 98)),
+            ),
+            (
+                "unknown groups past a cell's nesting budget",
+                wrap(&nested_groups(0x3b, 99)),
+            ),
+            (
                 "unknown groups past a price's nesting budget",
                 wrap(&field(0x1a, &nested_groups(0x1b, 98))),
+            ),
+            (
+                "unknown groups past a timestamp's nesting budget",
+                wrap(&field(0x22, &nested_groups(0x1b, 98))),
             ),
         ];
         for (name, bytes) in cases {

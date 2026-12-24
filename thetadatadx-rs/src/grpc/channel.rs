@@ -33,7 +33,7 @@
 //!
 //! [`Channel::server_streaming`] sends a single server-streaming RPC and
 //! returns a [`ServerStreaming`] that yields decoded response messages.
-//! Per-chunk payload decode (zstd + prost `DataTable`) runs inline on
+//! Per-chunk payload decode (zstd, then the rows) runs inline on
 //! the request task, keeping each chunk on its producing connection and
 //! avoiding a cross-thread hand-off for this workload.
 //!
