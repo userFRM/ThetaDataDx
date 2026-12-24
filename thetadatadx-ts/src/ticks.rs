@@ -97,7 +97,7 @@ macro_rules! ts_tick {
             #[doc = $($summary)*]
             $(#[doc = ""] #[doc = $more])*
             #[must_use]
-            #[napi(object)]
+            #[napi(object, object_to_js = false)]
             #[derive(Clone)]
             pub struct $name {
                 $(pub $f: $($tsty)*,)*
