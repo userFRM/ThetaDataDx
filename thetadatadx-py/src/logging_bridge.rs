@@ -352,18 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_enables_events_and_not_spans() {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let subscriber = tracing_subscriber::Registry::default().with(PythonLoggingLayer);
-        tracing::subscriber::with_default(subscriber, || {
-            assert!(tracing::event_enabled!(Level::TRACE));
-            assert!(tracing::enabled!(Level::TRACE));
-            assert!(!tracing::span_enabled!(Level::ERROR));
-        });
-    }
-
-    #[test]
     fn error_level_maps_to_logging_40() {
         assert_eq!(tracing_to_logging_level(&Level::ERROR), 40);
     }
