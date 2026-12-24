@@ -1027,7 +1027,8 @@ async fn channel_pool_burst_dispatch_spreads_across_members() {
     let max_per_member = *per_member.iter().max().expect("non-empty");
     // With 16 picks across 4 channels under a picker that counts
     // pending opens, the spread is exactly 4-per-channel — the
-    // per-channel `in_flight = 1` after each pick redirects each
+    // round-robin tie-breaker fans the first cycle and the per-
+    // channel `in_flight = 1` after each pick redirects each
     // subsequent pick to a still-idle member. Under the broken
     // picker all 16 picks pin to member 0 (per_member = [16, 0, 0, 0]).
     assert_eq!(
@@ -1187,8 +1188,8 @@ async fn channel_pool_concurrent_dispatch_spreads_across_members() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_pool_distributes_across_members() {
     // Spin four independent mock servers, each behind its own port,
-    // and build a pool over them. Eight concurrent requests should
-    // land two per member.
+    // and build a pool that round-robins over them. Eight requests
+    // should land two per member.
     let mut mocks = Vec::new();
     let mut channels = Vec::new();
     for _ in 0..4 {
@@ -1241,13 +1242,13 @@ async fn serving_member(pool: &ChannelPool) -> Result<usize, ChannelError> {
         .expect("picked channel exists in pool"))
 }
 
+/// Requests sent one after another go round the pool, so a retry leaves a
+/// connection that is open but does not serve, and none sits unused until the
+/// network forgets it. A member whose connection has ended is passed over
+/// while others are connected: nothing listens behind member 0 any more, so
+/// a pick that landed there would fail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn channel_pool_keeps_sequential_requests_on_one_live_connection() {
-    // Requests sent one after another must share one connection, so its
-    // congestion window stays open. Once that connection ends they must
-    // move to a connected sibling: here nothing listens behind member 0
-    // any more, so a pick that ignored the dead connection could never
-    // be served.
+async fn channel_pool_goes_round_its_connected_members() {
     let mut mocks = Vec::new();
     let mut channels = Vec::new();
     for _ in 0..4 {
@@ -1264,26 +1265,24 @@ async fn channel_pool_keeps_sequential_requests_on_one_live_connection() {
     for _ in 0..8 {
         served[serving_member(&pool).await.expect("rpc completes ok")] += 1;
     }
-    assert_eq!(
-        served,
-        [8, 0, 0, 0],
-        "sequential requests must stay on one connection"
-    );
+    assert_eq!(served, [2; 4]);
 
     drop(mocks.remove(0));
-    // A request can still reach member 0 until the client has seen its
-    // connection close, so only the first one served counts.
-    let survivor = async {
-        loop {
-            if let Ok(idx) = serving_member(&pool).await {
-                break idx;
+    // Requests can still reach member 0 until the client has seen its
+    // connection close.
+    let whole_round_served = async {
+        'rounds: loop {
+            for _ in 0..8 {
+                if serving_member(&pool).await.is_err() {
+                    continue 'rounds;
+                }
             }
+            break;
         }
     };
-    let survivor = tokio::time::timeout(Duration::from_secs(10), survivor)
+    tokio::time::timeout(Duration::from_secs(10), whole_round_served)
         .await
-        .expect("a connected sibling must take over from the ended connection");
-    assert_eq!(survivor, 1, "the lowest connected member takes over");
+        .expect("connected members must take over from the ended connection");
 }
 
 /// A market-data server for a whole client: it takes any number of

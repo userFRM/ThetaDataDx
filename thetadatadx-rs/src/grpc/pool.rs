@@ -20,12 +20,12 @@
 //! When an RPC dispatched through a pool channel observes
 //! [`super::ChannelError::ConnectionClosed`], the channel replaces the
 //! dead HTTP/2 connection on the next dispatch.
-//! The pool slot does NOT get marked dead or replaced — the same
-//! `Arc<Channel>` handle the picker returned remains valid, and the
-//! picker only prefers an equally loaded channel that is connected.
+//! The pool slot does NOT get marked dead, replaced, or skipped — the
+//! same `Arc<Channel>` handle the picker returned remains valid.
 
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::channel::{Channel, InFlightToken};
 
@@ -37,6 +37,17 @@ pub struct ChannelPool {
 
 struct PoolInner {
     channels: Vec<Arc<Channel>>,
+    /// Round-robin cursor for tie-breaking. Wraps at `usize::MAX` —
+    /// the modulo by `channels.len()` makes the wraparound transparent
+    /// to callers.
+    ///
+    /// Seeded with a per-process random offset (see [`seeded_cursor`])
+    /// rather than `0`: with a zero seed, every freshly-started
+    /// process pins its first RPC to channel index 0 — i.e. the same
+    /// upstream connection across an entire fleet restarting after an
+    /// outage. The random offset spreads first-RPC fan-out across the
+    /// channel set immediately.
+    cursor: AtomicUsize,
 }
 
 impl ChannelPool {
@@ -53,9 +64,10 @@ impl ChannelPool {
             !channels.is_empty(),
             "ChannelPool must hold at least one Channel"
         );
-        let channels = channels.into_iter().map(Arc::new).collect();
+        let channels: Vec<Arc<Channel>> = channels.into_iter().map(Arc::new).collect();
+        let cursor = seeded_cursor(channels.len());
         Self {
-            inner: Arc::new(PoolInner { channels }),
+            inner: Arc::new(PoolInner { channels, cursor }),
         }
     }
 
@@ -65,7 +77,8 @@ impl ChannelPool {
     /// their own, so the caller can use `first` at once. A request that
     /// picks a channel the task has not reached yet dials it, and one
     /// that picks the channel being dialled waits for that dial. The
-    /// task holds the pool weakly, so it ends with the pool.
+    /// task holds the pool weakly, so once the pool is gone it ends after
+    /// the dial it is on.
     pub(crate) fn open_from(first: Channel, size: usize) -> Self {
         let mut channels = vec![first];
         while channels.len() < size {
@@ -141,14 +154,15 @@ impl ChannelPool {
     /// lease derefs to `&Arc<Channel>` so existing dispatch shapes
     /// keep working unchanged.
     ///
-    /// Picks the channel with the fewest in-flight streams, so a
-    /// slow or saturated channel (e.g. holding a long
-    /// server-streaming response) is passed over while the others
-    /// still have h2 stream credit. A tie goes to a connected
-    /// channel, then to the lowest index, so requests sent one after
-    /// another stay on one connection: a sender may shrink the
-    /// congestion window of a connection that sits idle, and the next
-    /// response on it then takes extra round trips to arrive.
+    /// Picks the channel with the fewest in-flight streams, of
+    /// equals one that is connected, breaking ties via the
+    /// round-robin cursor. This avoids the
+    /// head-of-line blocking that strict round-robin would create
+    /// when one channel is slow / saturated (e.g. holding a long
+    /// server-streaming response) and the others still have h2
+    /// stream credit. Round-robin tie-breaking ensures fairness
+    /// when the pool is idle and prevents a heavily-loaded callsite
+    /// from pinning to a single channel for sticky reasons.
     ///
     /// The in-flight counter is bumped at two reservation points:
     ///   1. Here, when the lease is constructed — covers the
@@ -167,40 +181,68 @@ impl ChannelPool {
     /// pick is a load-balancing hint, not a correctness barrier,
     /// so a slightly stale read is acceptable.
     pub fn next(&self) -> ChannelLease<'_> {
-        // Bounded CAS-retry: a failed reservation means another task took
-        // the channel between the scan and the commit, so scan again. The
-        // client runs at most one request per channel, so when all of them
-        // pick at once the last one finds its channel within that many scans.
-        for _ in 0..self.size() {
-            let (channel, in_flight) = self.least_loaded();
-            if let Ok(token) = channel.try_reserve_in_flight(in_flight) {
-                return ChannelLease {
-                    channel,
-                    _token: token,
-                };
+        let len = self.inner.channels.len();
+        let cursor = self.inner.cursor.fetch_add(1, Ordering::Relaxed);
+        // Single-member pool: skip the load-balancing scan; the one
+        // channel is the only choice regardless of saturation.
+        if len == 1 {
+            let channel = &self.inner.channels[0];
+            let token = channel.reserve_in_flight();
+            return ChannelLease {
+                channel,
+                _token: token,
+            };
+        }
+
+        // Bounded CAS-retry; on exhaustion, degrade to round-robin commit.
+        const PICK_RETRY: usize = 4;
+        for _ in 0..PICK_RETRY {
+            let (channel, best_count) = (0..len)
+                .map(|offset| &self.inner.channels[cursor.wrapping_add(offset) % len])
+                .map(|channel| (channel, channel.in_flight_count()))
+                .min_by_key(|(channel, count)| (*count, !channel.is_live()))
+                .expect("a pool holds at least one channel");
+            match channel.try_reserve_in_flight(best_count) {
+                Ok(token) => {
+                    return ChannelLease {
+                        channel,
+                        _token: token,
+                    };
+                }
+                Err(_actual_prior) => {
+                    // Lost the race — another task committed a
+                    // reservation between our scan and our commit.
+                    // Loop body re-scans with a fresh snapshot.
+                    continue;
+                }
             }
         }
-        // Retry budget exhausted: commit unconditionally. The picker is a
-        // load-balancing hint, not a correctness barrier, so accepting a
-        // sub-optimal pick beats spinning.
-        let (channel, _) = self.least_loaded();
+        // Retry budget exhausted: degrade to round-robin pick and
+        // commit unconditionally. The picker is a load-balancing
+        // hint, not a correctness barrier, so accepting a sub-
+        // optimal pick beats spinning.
+        let idx = cursor % len;
+        let channel = &self.inner.channels[idx];
         ChannelLease {
             channel,
             _token: channel.reserve_in_flight(),
         }
     }
+}
 
-    /// The channel [`Self::next`] should try, with the in-flight count it
-    /// was chosen on. `min_by_key` returns the first of equal channels,
-    /// which is the lowest index.
-    fn least_loaded(&self) -> (&Arc<Channel>, usize) {
-        self.inner
-            .channels
-            .iter()
-            .map(|channel| (channel, channel.in_flight_count()))
-            .min_by_key(|(channel, in_flight)| (*in_flight, !channel.is_live()))
-            .expect("a pool holds at least one channel")
-    }
+/// Build the pool's round-robin cursor with a per-instance random
+/// starting offset in `[0, len)`.
+///
+/// The cursor is a `usize` that only ever increments; callers reduce
+/// it modulo `channels.len()`, so any starting offset is equivalent to
+/// rotating the channel order. Randomising the rotation per pool
+/// instance spreads each process's first RPCs across the channel set
+/// instead of pinning them to index 0 — without it, a fleet restarting
+/// together after an outage lands its entire first burst on the same
+/// upstream connection.
+fn seeded_cursor(len: usize) -> AtomicUsize {
+    use rand::RngExt;
+    AtomicUsize::new(rand::rng().random_range(0..len.max(1)))
 }
 
 /// Pre-dispatch reservation on a pooled [`Channel`].
@@ -263,5 +305,27 @@ mod tests {
     #[should_panic(expected = "ChannelPool must hold at least one Channel")]
     fn empty_pool_panics() {
         let _ = ChannelPool::from_channels(Vec::new());
+    }
+
+    /// The cursor seed must stay inside `[0, len)` so the very first
+    /// `next()` pick is a valid index, and repeated pool constructions
+    /// must not all land on the same offset (the offset is the whole
+    /// point of the seed).
+    #[test]
+    fn seeded_cursor_offsets_spread_within_bounds() {
+        let len = 8;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let cursor = seeded_cursor(len);
+            let offset = cursor.load(Ordering::Relaxed);
+            assert!(offset < len, "seed offset must be reduced modulo len");
+            seen.insert(offset);
+        }
+        assert!(
+            seen.len() > 1,
+            "64 pool constructions must not all seed the same cursor offset"
+        );
+        // Degenerate single-channel pool: offset must be 0.
+        assert_eq!(seeded_cursor(1).load(Ordering::Relaxed), 0);
     }
 }

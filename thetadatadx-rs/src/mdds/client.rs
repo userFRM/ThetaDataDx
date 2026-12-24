@@ -136,6 +136,8 @@ impl MarketDataClient {
     /// client's pool, one per concurrent request, are opened in the
     /// background; a failure there does not fail the connect, and the
     /// request that needs such a channel dials it again.
+    /// A request that needs a channel not open yet opens it, and its
+    /// deadline, if it has one, includes that.
     ///
     /// The FPSS (real-time streaming) connection is not established here;
     /// this constructor covers only the MDDS market-data-data channel.
@@ -285,10 +287,10 @@ impl MarketDataClient {
 
     /// Pick the next gRPC channel for an outbound RPC.
     ///
-    /// Concurrent requests spread across the [`ChannelPool`]'s HTTP/2
-    /// connections, so workloads exceed the per-connection
-    /// `MAX_CONCURRENT_STREAMS` ceiling; requests sent one after another
-    /// stay on one connection.
+    /// Each call advances the round-robin cursor in the underlying
+    /// [`ChannelPool`], spreading load across multiple HTTP/2
+    /// connections so workloads exceed the per-connection
+    /// `MAX_CONCURRENT_STREAMS` ceiling.
     ///
     /// Returns a [`crate::grpc::ChannelLease`] that pre-reserves a
     /// slot on the picked channel so concurrent dispatches observe

@@ -461,9 +461,9 @@ impl Channel {
     pub(crate) fn unopened_sibling(&self) -> Self {
         let shared = &self.transport.shared;
         Self {
-            transport: Transport::new(
+            transport: Transport::with_http2(
                 shared.connector.clone(),
-                shared.tuning,
+                shared.http2.clone(),
                 shared.connect_timeout,
             ),
             origin: self.origin.clone(),
@@ -644,8 +644,6 @@ struct Transport {
 
 struct TransportShared {
     connector: GrpcConnector,
-    /// Settings `http2` was built from, for [`Channel::unopened_sibling`].
-    tuning: ChannelTuning,
     /// HTTP/2 session settings: the flow-control windows and keepalive
     /// cadence from [`ChannelTuning`], with keepalive driven by the
     /// runtime's timer.
@@ -697,10 +695,17 @@ impl Transport {
             .initial_connection_window_size(tuning.initial_connection_window_size)
             .keep_alive_interval(tuning.keepalive_interval)
             .keep_alive_timeout(tuning.keepalive_timeout);
+        Self::with_http2(connector, http2, connect_timeout)
+    }
+
+    fn with_http2(
+        connector: GrpcConnector,
+        http2: http2::Builder<TokioExecutor>,
+        connect_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             shared: Arc::new(TransportShared {
                 connector,
-                tuning,
                 http2,
                 connect_timeout,
                 live: Mutex::new(None),
