@@ -95,9 +95,9 @@ async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Recei
                 }
             }
 
-            event = ws_rx.recv() => {
-                // `None`: a new client has taken the session over.
-                let Some(event) = event else { break };
+            // The queue closes when a new client takes the session over, and the
+            // close signal then ends this session with its Close frame.
+            Some(event) = ws_rx.recv() => {
                 if send_queued(socket, event, ws_rx).await.is_err() {
                     break;
                 }
