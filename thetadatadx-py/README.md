@@ -203,7 +203,7 @@ with client.streaming(on_event) as session:
 
 The option constructor is `Contract.option(symbol, *, expiration, strike, right)`. The leg parameters are keyword-only, so the call site always reads `expiration=…, strike=…, right=…` and never depends on argument order. Pair it with `Contract.stock(symbol)` for equities.
 
-Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote and an OHLC bar before each trade, so add an `Ohlcvc` case to the callback to handle the bars:
+Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote before each trade and an OHLC bar before each contract's first, so add an `Ohlcvc` case to the callback to handle the bars:
 
 ```python
 from thetadatadx import Ohlcvc

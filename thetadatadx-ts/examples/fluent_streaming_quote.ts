@@ -38,7 +38,7 @@ async function main(): Promise<void> {
         break;
       }
       case "ohlcvc": {
-        // The full-trade stream sends a quote and an OHLC bar before each
+        // The full-trade stream sends an OHLC bar before each contract's first
         // trade, so the same callback also receives ohlcvc bars.
         const bar = event.ohlcvc!;
         console.log(

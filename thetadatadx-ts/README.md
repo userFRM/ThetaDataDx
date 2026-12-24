@@ -125,7 +125,7 @@ client.stream.subscribe(stock.quote());
 client.stream.subscribeMany([option.quote(), option.trade(), option.openInterest()]);
 ```
 
-Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote and an OHLC bar before each trade, so add an `ohlcvc` branch to the callback to handle the bars:
+Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote before each trade and an OHLC bar before each contract's first, so add an `ohlcvc` branch to the callback to handle the bars:
 
 ```typescript
 import { SecType } from 'thetadatadx-ts';
