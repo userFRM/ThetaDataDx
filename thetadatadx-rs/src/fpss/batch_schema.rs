@@ -160,18 +160,17 @@ pub fn estimated_ipc_len(num_rows: usize) -> usize {
 /// accumulator empty for the next batch. Every batch therefore carries the
 /// identical schema instance, which is what makes the output concat-safe.
 ///
-/// Builders preallocate to `capacity` so the append path does no reallocation
-/// within a batch. [`Self::finish`] re-sizes the builders back to `capacity`
-/// for the next batch, so this holds for every batch, not just the first:
-/// `arrow` builders' `finish()` swaps their backing buffer out (leaving it at
-/// zero capacity), and re-initializing here restores the preallocation rather
-/// than letting batches 2..N re-grow each column from empty by doubling.
+/// The first batch preallocates every column to `capacity`. [`Self::finish`]
+/// hands those buffers to the caller with the batch, so it sizes the next
+/// batch's columns by the rows just delivered, up to `capacity`: a run of full
+/// batches never reallocates while appending, and a caller that keeps the small
+/// batches a linger flushes on a quiet stream keeps only small buffers. The
+/// first large batch after a small one grows its columns by doubling.
 ///
 /// [`RecordBatchStream`]: super::batch_reader::RecordBatchStream
 pub struct StreamBatchBuilder {
     schema: Arc<Schema>,
-    /// Rows-per-batch preallocation target. Retained so [`Self::finish`] can
-    /// re-size every column builder back to this after each flush.
+    /// The most rows [`Self::finish`] preallocates for.
     capacity: usize,
     rows: usize,
 
@@ -292,9 +291,9 @@ impl StreamBatchBuilder {
     }
 
     /// Test-only: the slot capacity of a representative primitive column
-    /// builder. Every primitive column is preallocated to the same `capacity`,
-    /// so `ms_of_day` stands in for all of them when asserting that
-    /// [`Self::finish`] restores the per-batch preallocation.
+    /// builder. Every primitive column is preallocated for the same row count,
+    /// so `ms_of_day` stands in for all of them when asserting how
+    /// [`Self::finish`] sizes the next batch.
     #[cfg(test)]
     pub(crate) fn primitive_column_capacity(&self) -> usize {
         self.ms_of_day.capacity()
@@ -508,15 +507,17 @@ impl StreamBatchBuilder {
         // Swap in a freshly pre-sized builder (reusing the same schema `Arc`)
         // and drain the swapped-out one into the batch. `arrow` builders'
         // `finish()` takes their backing buffer, leaving capacity at zero, so
-        // re-sizing here is what keeps EVERY batch pre-allocated; without it
-        // only the first batch would be sized and batches 2..N would re-grow
-        // each of the 40 columns from empty by doubling on the dispatcher
-        // thread. Reusing the schema `Arc` keeps the output concat-safe and
-        // avoids reallocating the schema per batch.
+        // without a size here every batch after the first would re-grow each
+        // column from empty by doubling on the dispatcher thread. The batch
+        // just delivered is the best guess at the next one. Reusing the schema
+        // `Arc` keeps the output concat-safe and avoids reallocating the schema
+        // per batch.
+        let next_rows = self.rows.next_power_of_two().min(self.capacity);
         let mut prev = std::mem::replace(
             self,
-            Self::with_capacity_and_schema(self.capacity, Arc::clone(&self.schema)),
+            Self::with_capacity_and_schema(next_rows, Arc::clone(&self.schema)),
         );
+        self.capacity = prev.capacity;
         let columns: Vec<ArrayRef> = vec![
             Arc::new(prev.event_type.finish()) as ArrayRef,
             Arc::new(prev.symbol.finish()) as ArrayRef,
@@ -865,7 +866,8 @@ mod tests {
     /// batches 2..N would re-grow every column from empty. This fills and
     /// flushes several batches and asserts the representative column is
     /// re-sized to at least the configured capacity each time, before the next
-    /// batch's appends.
+    /// batch's appends. A small batch is followed by small columns, and the
+    /// next full one brings the full preallocation back.
     #[test]
     fn finish_restores_column_capacity_every_batch() {
         let capacity = 64;
@@ -893,6 +895,18 @@ mod tests {
                 b.primitive_column_capacity()
             );
             assert_eq!(b.len(), 0, "finish resets the row count");
+        }
+
+        for (rows, full) in [(5, false), (capacity, true)] {
+            for _ in 0..rows {
+                b.append(&trade(&contract));
+            }
+            b.finish().unwrap().expect("a batch");
+            assert_eq!(
+                b.primitive_column_capacity() >= capacity,
+                full,
+                "columns after a batch of {rows} rows"
+            );
         }
     }
 
