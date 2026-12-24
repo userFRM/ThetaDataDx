@@ -160,7 +160,7 @@ void thetadatadx_config_set_streaming_keepalive_retries(ThetaDataDxConfig* confi
 int32_t thetadatadx_config_get_streaming_keepalive_retries(const ThetaDataDxConfig* config, uint32_t* out);
 
 /** Current `streaming.ring_size` value.
- * Default `131_072`.
+ * Default `524_288`.
  *
  * Writes the value into `*out`. Returns `0` on success, `-1` if either pointer is null.
  */

@@ -161,7 +161,7 @@ int main() {
 }
 ```
 
-Every subscription is the same value, so quotes, trades, and open interest across contracts mix freely. Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote and an OHLC bar before each trade, so add an `OHLCVC` case to the callback to handle the bars:
+Every subscription is the same value, so quotes, trades, and open interest across contracts mix freely. Or take a whole-market feed: every option trade across the universe, with no per-contract setup. The full-trade feed sends a quote and the contract's current OHLC bar before each trade, so add an `OHLCVC` case to the callback to handle the bars:
 
 ```cpp
 streaming.set_callback([](const thetadatadx::StreamEvent& event) {

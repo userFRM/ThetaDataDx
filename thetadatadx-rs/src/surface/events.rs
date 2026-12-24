@@ -129,10 +129,10 @@ macro_rules! __events {
                 ],
             }
             data Ohlcvc {
-                doc: "Streaming OHLCVC bar.",
+                doc: "Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted.",
                 columns: [
                     contract: Contract "Contract this event refers to.",
-                    ms_of_day: i32 "Milliseconds since midnight Eastern Time when the event was recorded.",
+                    ms_of_day: i32 "Milliseconds since midnight Eastern Time of the last trade added to the bar; a contract's first bar has the time ThetaData stamped it with.",
                     open: f64 "Opening price of the bar.",
                     high: f64 "Highest traded price within the bar.",
                     low: f64 "Lowest traded price within the bar.",

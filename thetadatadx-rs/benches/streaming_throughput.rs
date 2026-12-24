@@ -56,12 +56,12 @@ use thetadatadx::{Price, StreamMsgType};
 const EVENTS_PER_ITER: usize = 100_000;
 
 /// Disruptor ring size. Matches the production default
-/// `FpssConfig::ring_size = 131_072` (see `thetadatadx-rs/src/config/fpss.rs`)
+/// `FpssConfig::ring_size = 524_288` (see `thetadatadx-rs/src/config/fpss.rs`)
 /// so these numbers reflect the out-of-the-box live SDK configuration. With
 /// `EVENTS_PER_ITER` events fitting inside one ring, the producer publishes
 /// the whole batch without busy-spinning on a full ring, so the consumer
 /// keeps full CPU — the same steady state a live stream reaches.
-const RING_SIZE: usize = 131_072;
+const RING_SIZE: usize = 524_288;
 
 #[derive(Default)]
 struct RingSlot {
@@ -355,6 +355,10 @@ fn decode_all(wire: &[u8]) -> u64 {
             &mut contracts,
             &shutdown,
             &mut delta,
+            |bar| {
+                black_box(bar);
+                events += 1;
+            },
         );
         events += u64::from(matches!(black_box(event), Some(FpssEventInternal::Data(_))));
     }

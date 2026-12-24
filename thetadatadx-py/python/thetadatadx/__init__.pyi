@@ -999,12 +999,12 @@ class MarketValue:
 
 @final
 class Ohlcvc:
-    """Streaming OHLCVC bar."""
+    """Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted."""
 
     contract: ContractRef
     """Contract this event refers to."""
     ms_of_day: int
-    """Milliseconds since midnight Eastern Time when the event was recorded."""
+    """Milliseconds since midnight Eastern Time of the last trade added to the bar; a contract's first bar has the time ThetaData stamped it with."""
     open: float
     """Opening price of the bar."""
     high: float

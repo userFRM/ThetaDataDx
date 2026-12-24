@@ -5,7 +5,7 @@ lifecycle tests.
 Pins the contract that the wrapper:
 
 * registers the callback via `start_streaming(callback)` on `__enter__`;
-* pairs `stop_streaming()` + `await_drain(5000)` on `__exit__`;
+* pairs `stop_streaming()` + `await_drain(20000)` on `__exit__`;
 * emits a `RuntimeWarning` when the drain barrier times out, without
   swallowing the original exception from the `with` body;
 * exposes every public `subscribe_*` / `unsubscribe_*` method on the
@@ -111,7 +111,7 @@ def test_unified_stream_view_is_authenticated_false_before_start(client) -> None
 def test_context_manager_enter_exit_lifecycle(client) -> None:
     """`with client.streaming(callback) as session:` enters by calling
     `start_streaming(callback)` and exits by calling
-    `stop_streaming()` + `await_drain(5000)`.
+    `stop_streaming()` + `await_drain(20000)`.
     """
     assert client.stream.is_streaming() is False
     with client.streaming(_noop_callback) as session:

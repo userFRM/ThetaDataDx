@@ -474,7 +474,7 @@ impl Config {
 
     /// Set the streaming event ring buffer size (slots). Must be a power
     /// of two from ``64`` to ``2**24`` (rejected at connect otherwise).
-    /// Default ``131_072``.
+    /// Default ``524_288``.
     #[setter]
     fn set_streaming_ring_size(&self, n: usize) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -901,7 +901,7 @@ struct Client {
     /// `close()` still stops streaming and drains synchronously (GIL released)
     /// before the drop. The `with client.streaming(cb)` context manager
     /// pairs `start_streaming(cb)` with
-    /// `stop_streaming() + await_drain(5000)` on exit to enforce this
+    /// `stop_streaming() + await_drain(20000)` on exit to enforce this
     /// ordering automatically.
     client: std::sync::Mutex<Option<std::sync::Arc<thetadatadx::Client>>>,
     /// User-registered Python callable that receives every streaming

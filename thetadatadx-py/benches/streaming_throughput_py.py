@@ -10,7 +10,7 @@ What is measured
 ----------------
 The bench-only ``thetadatadx.__bench_flood_events(n, callback)`` hook
 drives the SAME LMAX Disruptor pipeline the live FPSS consumer uses
-(single producer, single consumer thread, 131_072-slot ring = the
+(single producer, single consumer thread, 524_288-slot ring = the
 production default) and runs the IDENTICAL handover the
 ``start_streaming`` dispatcher runs in production:
 

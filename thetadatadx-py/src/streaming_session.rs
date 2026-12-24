@@ -3,7 +3,7 @@
 //!
 //! `with client.streaming(callback) as session:` enters by calling
 //! `start_streaming(callback)` and exits by calling `stop_streaming()`
-//! followed by `await_drain(5_000)`. The drain barrier matches the
+//! followed by `await_drain(20_000)`. The drain barrier matches the
 //! C ABI / C++ wrapper contract: by the time control returns to the
 //! caller the consumer thread has finished firing the callback, so
 //! the closure stack the callback closed over can be released without
@@ -22,12 +22,12 @@ use pyo3::prelude::*;
 use crate::fpss_client::StreamingClient;
 
 /// Drain timeout applied on `__exit__`. Matches the C++ destructor's
-/// 5 s budget in `thetadatadx-cpp/src/thetadatadx.cpp` and the FFI free-path
-/// budget in `thetadatadx-ffi/src/streaming.rs::FREE_DRAIN_TIMEOUT`. Cross-binding
+/// 20 s budget in `thetadatadx-cpp/src/thetadatadx.cpp` and the FFI free-path
+/// budget in `thetadatadx-ffi/src/streaming.rs::DRAIN_TIMEOUT`. Cross-binding
 /// parity matters more than tunability here -- a slow Python callback
-/// that needs >5 s to drain is already a contract violation worth
+/// that needs >20 s to drain is already a contract violation worth
 /// surfacing.
-pub(crate) const EXIT_DRAIN_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const EXIT_DRAIN_TIMEOUT_MS: u64 = 20_000;
 
 /// Typed handle carried by the context-manager pyclasses. Replaces a
 /// bare `Py<PyAny>` so the streaming lifecycle calls
@@ -236,13 +236,13 @@ impl crate::Client {
     ///
     /// `with client.streaming(callback) as session:` registers `callback`
     /// via `start_streaming` on enter and pairs `stop_streaming()` +
-    /// `await_drain(5_000)` on exit, mirroring the C++ RAII destructor
+    /// `await_drain(20_000)` on exit, mirroring the C++ RAII destructor
     /// in `thetadatadx-cpp/src/thetadatadx.cpp`. Subscription methods on the bound
     /// `session` forward to the underlying `Client` via
     /// `StreamingSession.__getattr__`, so the public surface stays a
     /// single source of truth rooted in the wrapped class.
     ///
-    /// If the drain barrier times out (5000 ms), a `RuntimeWarning`
+    /// If the drain barrier times out (20000 ms), a `RuntimeWarning`
     /// fires but the `with` block exits normally. A timeout means the
     /// consumer thread is still firing the registered callback; the
     /// callback closure remains referenced by the consumer until it

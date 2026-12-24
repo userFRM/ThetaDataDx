@@ -929,7 +929,7 @@ public:
 
     /** Set the streaming event ring size (slots). Must be a power of two
      *  from 64 to 2^24; invalid values are rejected (thetadatadx_last_error).
-     *  Default 131_072. */
+     *  Default 524_288. */
     void set_streaming_ring_size(size_t n) {
         // The C setter returns void and rejects an invalid ring size through
         // the error slot; clear it first so a stale error isn't misread, then
@@ -1094,7 +1094,7 @@ private:
 // payload type) to `const StreamEvent&` (the C++ alias) at the boundary.
 // Callback storage outlives the consumer thread because the destruction
 // path always routes through `thetadatadx_streaming_free`, which performs an internal
-// drain barrier (5 s timeout) so the consumer has stopped firing the
+// drain barrier (20 s timeout) so the consumer has stopped firing the
 // callback before the storage is released.
 
 class StreamingClient {
@@ -1146,7 +1146,7 @@ public:
      *  C ABI side BEFORE destroying the old `callback_`, otherwise
      *  the consumer thread could invoke through a dangling `void*`
      *  ctx. `thetadatadx_streaming_shutdown` does not wait for a consumer it is
-     *  called from, so we follow it with `thetadatadx_streaming_await_drain` (5 s budget, matching the free
+     *  called from, so we follow it with `thetadatadx_streaming_await_drain` (20 s budget, matching the free
      *  contract) to confirm the consumer thread has stopped firing
      *  the callback before releasing the storage.
      *
@@ -1166,9 +1166,9 @@ public:
         if (this != &other) {
             if (handle_) {
                 thetadatadx_streaming_shutdown(handle_.get());
-                // Block until the consumer thread quiesces. The 5 s
+                // Block until the consumer thread quiesces. The 20 s
                 // budget matches `thetadatadx_streaming_free`'s internal barrier.
-                int drained = thetadatadx_streaming_await_drain(handle_.get(), 5000);
+                int drained = thetadatadx_streaming_await_drain(handle_.get(), 20000);
                 // Only rescue when a callback was actually installed: `callback_`
                 // is non-null only after a successful `set_callback`, the sole
                 // path that starts the consumer thread and wires a live `ctx`.
@@ -1226,7 +1226,7 @@ public:
      *  address must outlive every consumer-thread invocation;
      *  destruction routes through `thetadatadx_streaming_free`, which performs the
      *  shutdown + drain barrier internally, and move-assign calls
-     *  `thetadatadx_streaming_shutdown` followed by `thetadatadx_streaming_await_drain` (5 s
+     *  `thetadatadx_streaming_shutdown` followed by `thetadatadx_streaming_await_drain` (20 s
      *  budget) before releasing the storage — so no thread can
      *  observe a dangling ctx. The consumer invokes `fn` serially on
      *  a single thread, so no internal locks are needed for
@@ -1238,7 +1238,7 @@ public:
      *  ("streaming already started"), keeping the installed callback.
      *  After `shutdown()` another `set_callback` REPLACES the registration
      *  and starts a session with nothing subscribed, once the previous
-     *  consumer is drained out with the same `await_drain(5000)` budget. If
+     *  consumer is drained out with the same `await_drain(20000)` budget. If
      *  that consumer is still firing when the budget elapses, it throws
      *  `StreamError` and keeps the old storage, and a later call retries.
      *  `Stream::set_callback` instead retires the old node to a background
@@ -1260,7 +1260,7 @@ public:
             // storage, which the adoption below frees. The shutdown is a no-op
             // after a user stop and retires a session whose dispatcher failed.
             thetadatadx_streaming_shutdown(handle_.get());
-            if (thetadatadx_streaming_await_drain(handle_.get(), 5000) == 0) {
+            if (thetadatadx_streaming_await_drain(handle_.get(), 20000) == 0) {
                 detail::throw_for_code(
                     THETADATADX_ERR_STREAM,
                     "previous callback is still in flight; refusing to replace its storage");
@@ -1405,7 +1405,7 @@ private:
     // C++ destructs members in REVERSE declaration order. The C ABI
     // contract for `thetadatadx_streaming_free` is "drain the user-callback path
     // before this call returns" — the FFI's deleter runs that drain
-    // barrier internally (5 s budget). For the barrier to be safe the
+    // barrier internally (20 s budget). For the barrier to be safe the
     // `std::function` storage backing the registered `void* ctx` MUST
     // still be alive while `thetadatadx_streaming_free` is polling the drain flag,
     // because the consumer thread may still be invoking through it.
@@ -1780,7 +1780,7 @@ public:
      *  invocation. Destruction routes through `thetadatadx_client_free` on
      *  the parent, which performs the shutdown + drain barrier internally,
      *  and replacement here calls `thetadatadx_client_stop_streaming`
-     *  followed by `thetadatadx_client_await_drain(5000)` before retiring
+     *  followed by `thetadatadx_client_await_drain(20000)` before retiring
      *  the old node, so no thread can observe a dangling ctx.
      *
      *  ## Lifecycle contract (unified replace-allowed rule)
@@ -1788,7 +1788,7 @@ public:
      *  Stop+register is a normal user flow: after `stop_streaming()`, which
      *  drops the subscriptions, another `set_callback` REPLACES the saved
      *  `(callback, ctx)`, after the previous one is drained out with the
-     *  same `await_drain(5000)` budget; subscribe again afterward. On a drain
+     *  same `await_drain(20000)` budget; subscribe again afterward. On a drain
      *  timeout this view goes ahead and retires the old node in the
      *  background (below), where `StreamingClient::set_callback` throws
      *  `StreamError`. Calling `set_callback` on a live
@@ -1821,7 +1821,7 @@ public:
         // session whose dispatcher failed.
         if (callback_->slot->fn) {
             thetadatadx_client_stop_streaming(handle_.get());
-            int drained = thetadatadx_client_await_drain(handle_.get(), 5000);
+            int drained = thetadatadx_client_await_drain(handle_.get(), 20000);
             if (drained == 0) {
                 // Drain barrier timed out: the previous consumer may still
                 // be invoking through the old node's `&fn`. We must NOT
@@ -1925,7 +1925,7 @@ public:
 
     /// Block until the previous consumer thread has finished firing the
     /// registered callback. Returns true on drain, false on timeout. Pass
-    /// the same 5 s budget the FFI free path uses unless you have a
+    /// the same 20 s budget the FFI free path uses unless you have a
     /// specific reason to deviate.
     bool await_drain(std::chrono::milliseconds timeout) {
         const uint64_t ms = timeout.count() < 0
@@ -2227,7 +2227,7 @@ public:
         if (this != &other) {
             if (handle_) {
                 thetadatadx_client_stop_streaming(handle_.get());
-                int drained = thetadatadx_client_await_drain(handle_.get(), 5000);
+                int drained = thetadatadx_client_await_drain(handle_.get(), 20000);
                 if (drained == 0) {
                     // Borrow the raw handle for the quiescence poll; ownership
                     // stays with `retired_handle` inside the reclaimer, which
@@ -2315,7 +2315,7 @@ public:
             return;
         }
         thetadatadx_client_stop_streaming(handle_.get());
-        int drained = thetadatadx_client_await_drain(handle_.get(), 5000);
+        int drained = thetadatadx_client_await_drain(handle_.get(), 20000);
         if (drained == 0) {
             // Consumer still firing: defer the release to the reclaimer so the
             // handle backing the drain barrier — and the callback node the
@@ -2354,7 +2354,7 @@ private:
     // C++ destructs members in REVERSE declaration order. The C ABI
     // contract for `thetadatadx_client_free` is "drain the user-callback path
     // before this call returns" — the FFI's deleter runs that drain
-    // barrier internally (5 s budget). For the barrier to be safe the
+    // barrier internally (20 s budget). For the barrier to be safe the
     // `std::function` storage backing the registered `void* ctx` MUST
     // still be alive while `thetadatadx_client_free` is polling the drain
     // flag, because the consumer thread may still be invoking through
@@ -3019,8 +3019,8 @@ public:
             // MarketValue subscription. That asymmetry is about subscription
             // shape, not the data delivered: a full-trade subscription still
             // carries quote, OHLC, and trade messages for each traded
-            // contract (the last BBO/NBBO and a bar precede the trade),
-            // surfaced as Quote, Ohlcvc, and Trade events. A full-stream
+            // contract (the last BBO/NBBO and the contract's current bar precede
+            // each trade), surfaced as Quote, Ohlcvc, and Trade events. A full-stream
             // `FluentSubscription` is therefore only ever built for those two
             // kinds (see `FluentSecType::full_trades` / `full_open_interest`),
             // and the label set is the same two strings the Python /

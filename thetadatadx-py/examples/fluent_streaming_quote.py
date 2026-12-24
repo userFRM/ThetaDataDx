@@ -37,8 +37,8 @@ def on_event(event):
             print(f"[{c.symbol}] TRADE {px:.2f} x {sz}")
         case Quote(bid=b, ask=a, contract=c):
             print(f"[{c.symbol}] QUOTE bid={b:.2f} ask={a:.2f}")
-        # The full-trade stream sends a quote and an OHLC bar before each
-        # trade, so the same callback also receives Ohlcvc bars.
+        # The full-trade stream sends the contract's current OHLC bar before
+        # each trade, so the same callback also receives Ohlcvc bars.
         case Ohlcvc(open=o, high=h, low=lo, close=cl, contract=c):
             print(f"[{c.symbol}] BAR o={o:.2f} h={h:.2f} l={lo:.2f} c={cl:.2f}")
         case _:
@@ -77,7 +77,7 @@ def main() -> None:
 
         # Park the main thread while events flow.
         time.sleep(60)
-    # `__exit__` calls stop_streaming() + await_drain(5_000) so the
+    # `__exit__` calls stop_streaming() + await_drain(20_000) so the
     # consumer thread is guaranteed to have stopped firing the
     # callback before control returns here.
 

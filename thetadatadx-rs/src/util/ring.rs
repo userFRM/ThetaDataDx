@@ -26,7 +26,7 @@ pub const MIN_RING_SIZE: usize = 64;
 /// memory commitment, not a ceiling that is only reached under load.
 /// `2^24` (16,777,216) slots bounds that commitment — at
 /// `sizeof(Option<StreamEvent>)` per slot it is already a multi-hundred-
-/// megabyte allocation, well above the shipped 131,072-slot default and
+/// megabyte allocation, well above the shipped 524,288-slot default and
 /// any realistic burst budget. Without an upper bound an absurd
 /// power-of-two (`2^40`, say) passes the power-of-two and minimum checks
 /// and the engine attempts to reserve terabytes up front, so the ceiling
@@ -75,7 +75,7 @@ mod tests {
     fn accepts_powers_of_two() {
         assert_eq!(check_ring_size(64), Ok(64));
         assert_eq!(check_ring_size(1024), Ok(1024));
-        assert_eq!(check_ring_size(131_072), Ok(131_072));
+        assert_eq!(check_ring_size(524_288), Ok(524_288));
     }
 
     #[test]
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn shipped_default_is_under_maximum() {
         // The default shipped in `config.default.toml`.
-        assert_eq!(check_ring_size(131_072), Ok(131_072));
+        assert_eq!(check_ring_size(524_288), Ok(524_288));
     }
 
     #[test]
