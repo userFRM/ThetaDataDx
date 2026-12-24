@@ -11,15 +11,14 @@ use axum::extract::ws::Utf8Bytes;
 use thetadatadx::{Client, MarketDataClient};
 use tokio::sync::mpsc;
 
-/// Default per-client channel capacity. Matches the old `broadcast::channel(4096)`.
-///
-/// At ~10k events/sec peak (market open), 4096 gives ~400ms of headroom
-/// before a slow WebSocket consumer starts dropping events.
+/// Default per-client channel capacity: the terminal's default
+/// `ws_queue_depth`. A full-trade stream at 200,000 trades a second is 600,000
+/// messages, so this rides out a stall of about 100 ms.
 ///
 /// An operator can override this with the `THETADATADX_WS_CLIENT_CAPACITY`
 /// env var (see [`ws_client_capacity`]) — a larger buffer trades memory for
 /// more headroom against a slow consumer on a high-rate stream.
-const WS_CLIENT_CAPACITY: usize = 4096;
+const WS_CLIENT_CAPACITY: usize = 65_536;
 
 /// Environment variable that overrides the per-client WS channel capacity.
 const ENV_WS_CLIENT_CAPACITY: &str = "THETADATADX_WS_CLIENT_CAPACITY";

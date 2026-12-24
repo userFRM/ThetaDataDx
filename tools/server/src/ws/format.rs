@@ -294,14 +294,12 @@ pub(super) fn fpss_event_to_ws_json(
             // `MARKET_CLOSE` status.
             StreamControl::MarketOpen => state_json("START"),
             StreamControl::MarketClose => state_json("STOP"),
-            // The heartbeat's message, ahead of the next heartbeat. It carries
-            // no `reason`, as no `STATUS` message of the terminal does.
-            StreamControl::Disconnected { .. } => try_serialize(&heartbeat("DISCONNECTED")),
             // `ContractAssigned` (the terminal carries the contract inline
             // on every tick frame, never as a standalone `CONTRACT` frame),
             // `ServerError` (no `header.type=ERROR` in the terminal's
             // serializer — errors surface as a `REQ_RESPONSE` with
-            // `response=ERROR`), and every other control variant have no
+            // `response=ERROR`), `Disconnected` (the heartbeat reports the
+            // connection's state) and every other control variant have no
             // terminal WS frame, so they emit nothing.
             _ => None,
         },
@@ -592,7 +590,7 @@ mod tests {
                     reason: RemoveReason::ServerRestarting,
                     cause: DisconnectCause::ServerSent,
                 }),
-                Some(r#"{"header":{"type":"STATUS","status":"DISCONNECTED"}}"#),
+                None,
             ),
             (
                 StreamEvent::Control(StreamControl::ServerError {
