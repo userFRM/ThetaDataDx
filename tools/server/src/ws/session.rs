@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
+use futures_util::SinkExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -10,6 +11,10 @@ use tokio::time::Instant;
 use crate::state::AppState;
 
 use super::subscribe;
+
+/// The most queued events written before one flush, so a long backlog still
+/// lets the heartbeat, the close signal and client commands through.
+const EVENTS_PER_FLUSH: usize = 256;
 
 /// Between two `STATUS` messages, the first of which comes this long after the
 /// connection, as from the terminal, so that a client's first answer is not
@@ -82,16 +87,10 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
             }
 
             event = ws_rx.recv() => {
-                match event {
-                    Some(event_json) => {
-                        if socket.send(Message::Text(event_json)).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => {
-                        // Sender side dropped -- server shutting down.
-                        break;
-                    }
+                // `None`: the sender side dropped, the server is shutting down.
+                let Some(event) = event else { break };
+                if send_queued(&mut socket, event, &mut ws_rx).await.is_err() {
+                    break;
                 }
             }
 
@@ -131,6 +130,22 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     tracing::debug!("WebSocket connection closed");
 }
 
+/// Write `first` and the events already queued behind it, then flush once: a
+/// burst costs one write rather than one per event, and a lone event is still
+/// flushed at once.
+async fn send_queued(
+    socket: &mut WebSocket,
+    first: Utf8Bytes,
+    queue: &mut mpsc::Receiver<Utf8Bytes>,
+) -> Result<(), axum::Error> {
+    socket.feed(Message::Text(first)).await?;
+    for _ in 1..EVENTS_PER_FLUSH {
+        let Ok(event) = queue.try_recv() else { break };
+        socket.feed(Message::Text(event)).await?;
+    }
+    socket.flush().await
+}
+
 /// Serialize a response envelope and send it to the client.
 ///
 /// Never sends an empty WS frame on serialization failure -- logs the
@@ -144,5 +159,65 @@ pub(super) async fn send_response(socket: &mut WebSocket, resp: &impl Serialize,
         Err(e) => {
             tracing::error!(error = %e, context = %ctx, "ws response serialize failed; dropping");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::extract::ws::WebSocketUpgrade;
+    use axum::routing::get;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// Queued events reach the client in their order and without waiting for
+    /// a later one, when they fill more than one flush.
+    #[tokio::test]
+    async fn queued_events_arrive_in_order_and_at_once() {
+        let events = 0..EVENTS_PER_FLUSH + 3;
+        let queued = events.clone();
+        let app = Router::new().route(
+            "/",
+            get(async move |ws: WebSocketUpgrade| {
+                ws.on_upgrade(async move |mut socket| {
+                    let (tx, mut rx) = mpsc::channel(queued.len());
+                    for event in queued {
+                        tx.try_send(event.to_string().into()).unwrap();
+                    }
+                    // `tx` is still open, so this waits after the last event.
+                    while let Some(first) = rx.recv().await {
+                        send_queued(&mut socket, first, &mut rx).await.unwrap();
+                    }
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                  Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        // One unmasked text frame per event: the type, the length, the text.
+        let mut frames = Vec::new();
+        for event in events {
+            let text = event.to_string();
+            frames.extend([0x81, text.len() as u8]);
+            frames.extend(text.bytes());
+        }
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !received.ends_with(&frames) {
+                assert_ne!(client.read_buf(&mut received).await.unwrap(), 0);
+            }
+        })
+        .await
+        .expect("every event arrives, in order");
     }
 }
