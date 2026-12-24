@@ -349,7 +349,10 @@ pub fn parse_req_response(payload: &[u8]) -> Result<(i32, StreamResponseType), E
 
     // A code this build does not know is not an acceptance. The terminal
     // reports it as an error.
-    let resp_type = StreamResponseType::from_code(resp_code).unwrap_or(StreamResponseType::Error);
+    let resp_type = StreamResponseType::from_code(resp_code).unwrap_or_else(|| {
+        tracing::warn!(req_id, resp_code, "unknown answer code, read as an error");
+        StreamResponseType::Error
+    });
 
     Ok((req_id, resp_type))
 }
