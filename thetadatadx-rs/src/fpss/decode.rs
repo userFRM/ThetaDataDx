@@ -1,10 +1,10 @@
-//! FPSS frame decoder: wire frame -> typed [`StreamEvent`] pairs.
+//! FPSS frame decoder: wire frame -> typed [`StreamEvent`]s.
 //!
 //! [`decode_frame`] is the dispatch core of the I/O loop. It runs FIT
 //! decompression through [`super::delta::DeltaState`] and emits the typed
-//! event a frame decodes to. OHLCVC bars arrive as their own wire frames
-//! (code 24) and decode alongside the other events; the decoder emits
-//! no derived events (for example, no trade-to-OHLCVC).
+//! event a frame decodes to. The vendor sends one OHLCVC frame (code 24) per
+//! contract and session; the decoder adds every later trade to that bar and
+//! emits it ahead of the trade, as the terminal does.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -16,6 +16,7 @@ use metrics::Counter;
 use rand::RngExt;
 use rustc_hash::FxHashMap;
 
+use super::bar::Bar;
 use super::delta::{
     Baseline, DeltaState, OHLCVC_FIELDS, OI_FIELDS, QUOTE_FIELDS, TRADE_FIELDS, TickFields,
 };
@@ -250,12 +251,15 @@ fn unresolved_sentinel(contract_id: i32) -> Arc<Contract> {
     })
 }
 
-/// Decode a frame into zero or one `StreamEvent`.
+/// Decode a frame into zero or one `StreamEvent`, and hand `bar_ahead` the
+/// contract's current OHLC bar when the frame is a trade that changed it.
 ///
 /// Returns `Some(event)` for a frame that decodes to a typed event, `None`
-/// for a frame that emits nothing (a DATE marker or a skipped binary Error
-/// frame). Emitting straight into the ring keeps the hot path free of any
-/// per-frame `Vec<StreamEvent>` allocation.
+/// for a frame that emits nothing (a DATE marker, a skipped binary Error frame
+/// or a contract's second OHLC bar). The bar goes ahead of the trade, so
+/// `bar_ahead` is called before the trade is returned. Emitting straight into
+/// the ring keeps the hot path free of any per-frame `Vec<StreamEvent>`
+/// allocation.
 ///
 /// This is the frame dispatch logic of the reader thread. Tick data frames
 /// (Quote, Trade, `OpenInterest`, Ohlcvc) are FIT-decoded and delta-decompressed
@@ -267,6 +271,7 @@ fn unresolved_sentinel(contract_id: i32) -> Arc<Contract> {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     clippy::needless_pass_by_value
 )]
@@ -279,6 +284,7 @@ pub fn decode_frame(
     local_contracts: &mut FxHashMap<i32, Arc<Contract>>,
     shutdown: &AtomicBool,
     delta_state: &mut DeltaState,
+    bar_ahead: impl FnOnce(FpssEventInternal),
 ) -> Option<FpssEventInternal> {
     // Resolve contract_id via the thread-local cache, one lookup per tick.
     // Hit: Arc::clone (zero-alloc refcount bump). Miss: per-tick
@@ -345,21 +351,16 @@ pub fn decode_frame(
                 // only `Contract::clone` (and therefore the only
                 // `String::clone` of `contract.symbol`) happens here —
                 // at most once per contract_id per session.
-                // An id sent again with the contract it holds keeps that Arc,
-                // so a consumer that keys on it goes on.
-                let arc_contract = match local_contracts.get(&id) {
-                    Some(held) if **held == contract => Arc::clone(held),
-                    _ => {
-                        let arc_contract = Arc::new(contract);
-                        // Insert into thread-local cache (zero-lock hot-path
-                        // lookups). Downstream consumers that need an
-                        // id->contract map build it from the
-                        // `ContractAssigned` event stream — the SDK no longer
-                        // holds wire-internal `contract_id` state.
-                        local_contracts.insert(id, Arc::clone(&arc_contract));
-                        arc_contract
-                    }
-                };
+                let arc_contract: Arc<Contract> = Arc::new(contract);
+                // Insert into thread-local cache (zero-lock hot-path lookups).
+                // Downstream consumers that need an id->contract map build
+                // it from the `ContractAssigned` event stream — the SDK no
+                // longer holds wire-internal `contract_id` state.
+                let held = local_contracts.insert(id, Arc::clone(&arc_contract));
+                if held.is_some_and(|held| held != arc_contract) {
+                    // The bar is the contract's, not the id's.
+                    delta_state.bars.remove(&id);
+                }
                 Some(FpssEventInternal::Control(
                     StreamControl::ContractAssigned {
                         id,
@@ -444,28 +445,32 @@ pub fn decode_frame(
                     // protocol and never reaches this decoder), so a `Some`
                     // here is guaranteed to be the 8-field layout.
                     // 8-field: [ms_of_day, sequence, size, condition, price, exchange, price_type, date]
-                    let (price_idx, pt_idx) = (4, 6);
-                    let pt = buf[pt_idx];
-                    let Some(price_f64) = strict_fpss_price(buf[price_idx], pt) else {
+                    let pt = buf[6];
+                    let Ok(price) = Price::with_value_and_type(buf[4], pt) else {
                         FPSS_TRADE_DECODE_FAILURES.increment(1);
                         FPSS_INVALID_PRICE_TYPE_TRADE.increment(1);
                         warn_invalid_price_type("trade", contract_id, pt);
                         return Some(FpssEventInternal::Unparseable);
                     };
                     FPSS_TRADE_EVENTS.increment(1);
+                    if let Some(bar) = delta_state.bars.get_mut(&contract_id)
+                        && bar.add(buf[0], price, buf[2])
+                    {
+                        FPSS_OHLCVC_EVENTS.increment(1);
+                        bar_ahead(bar.event(Arc::clone(&contract), received_at_ns));
+                    }
 
-                    let trade_event = FpssEventInternal::Data(StreamData::Trade {
+                    Some(FpssEventInternal::Data(StreamData::Trade {
                         contract,
                         ms_of_day: buf[0],
                         sequence: buf[1],
                         condition: buf[3],
                         size: buf[2],
                         exchange: buf[5],
-                        price: price_f64,
+                        price: price.to_f64(),
                         date: buf[7],
                         received_at_ns,
-                    });
-                    Some(trade_event)
+                    }))
                 }
                 // DATE markers return None from decode_tick -- normal protocol flow.
                 None if delta_state.last_was_date => None,
@@ -521,40 +526,23 @@ pub fn decode_frame(
                 Some(contract_id) => {
                     let contract =
                         resolve_contract(contract_id, "ohlcvc", delta_state, local_contracts);
-                    let pt = buf[7];
-                    let (Some(o), Some(h), Some(l), Some(c)) = (
-                        strict_fpss_price(buf[1], pt),
-                        strict_fpss_price(buf[2], pt),
-                        strict_fpss_price(buf[3], pt),
-                        strict_fpss_price(buf[4], pt),
-                    ) else {
+                    if delta_state.bars.contains_key(&contract_id) {
+                        // The terminal keeps its own, which holds every trade since.
+                        tracing::warn!(%contract, "a contract that has an OHLC bar got another; ignored");
+                        return None;
+                    }
+                    let Ok(bar) = Bar::from_row(&buf) else {
                         FPSS_OHLCVC_DECODE_FAILURES.increment(1);
                         FPSS_INVALID_PRICE_TYPE_OHLCVC.increment(1);
-                        warn_invalid_price_type("ohlcvc", contract_id, pt);
+                        warn_invalid_price_type("ohlcvc", contract_id, buf[7]);
                         return Some(FpssEventInternal::Unparseable);
                     };
                     FPSS_OHLCVC_EVENTS.increment(1);
-                    // Cumulative volume (buf[5]) and trade count (buf[6]) are
-                    // unsigned 32-bit wire fields. Widen through `u32` so a
-                    // value above `i32::MAX` (a normal full-session volume on
-                    // a liquid symbol) lands as a positive `i64` instead of
-                    // being sign-extended into a negative number.
-                    let volume = i64::from(buf[5] as u32);
-                    let count = i64::from(buf[6] as u32);
-                    Some(FpssEventInternal::Data(StreamData::Ohlcvc {
-                        contract,
-                        ms_of_day: buf[0],
-                        open: o,
-                        high: h,
-                        low: l,
-                        close: c,
-                        volume,
-                        count,
-                        #[cfg(feature = "__internal")]
-                        price_type: pt,
-                        date: buf[8],
-                        received_at_ns,
-                    }))
+                    let event = bar.event(contract, received_at_ns);
+                    if local_contracts.contains_key(&contract_id) {
+                        delta_state.bars.insert(contract_id, bar);
+                    }
+                    Some(event)
                 }
                 None if delta_state.last_was_date => None,
                 None => {
@@ -867,6 +855,11 @@ mod tests {
         bytes
     }
 
+    /// For a frame with no bar ahead of its event.
+    fn no_bar(bar: FpssEventInternal) {
+        panic!("unexpected bar: {bar:?}");
+    }
+
     // -----------------------------------------------------------------------
     // 8-field trade mapping (drives the full `decode_frame` pipeline)
     // -----------------------------------------------------------------------
@@ -910,6 +903,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let evt = primary.expect("decode_frame must emit a primary Trade event");
         let public = expect_public(&evt);
@@ -977,6 +971,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
 
         assert!(
@@ -1009,6 +1004,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
 
         assert!(
@@ -1039,6 +1035,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
 
         assert!(
@@ -1065,6 +1062,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         primary.expect("decode_frame must emit a primary event for known control codes")
     }
@@ -1153,6 +1151,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         assert!(seed.is_some(), "seed trade must decode");
         assert_ne!(
@@ -1169,6 +1168,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let primary_internal = primary.expect("Restart must emit a primary event");
         match expect_public(&primary_internal) {
@@ -1237,6 +1237,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let p0 = price_of(p0);
 
@@ -1250,6 +1251,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         match expect_public(&rc.expect("Reconnected must emit a primary event")) {
             StreamEvent::Control(StreamControl::ReconnectedServer) => {}
@@ -1269,6 +1271,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let p1 = price_of(p1);
 
@@ -1318,6 +1321,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
 
         let primary_internal = primary.expect("ContractAssigned must emit a primary event");
@@ -1381,6 +1385,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let primary_internal = primary.expect("Quote must emit a primary event");
         match expect_public(&primary_internal) {
@@ -1398,27 +1403,6 @@ mod tests {
                 );
             }
             other => panic!("expected Data(Quote), got {other:?}"),
-        }
-
-        // The same contract sent again for the id keeps the allocation;
-        // another contract replaces it.
-        for (contract, same) in [
-            (expected_contract, true),
-            (ProtoContract::stock("MSFT"), false),
-        ] {
-            let mut payload = 777i32.to_be_bytes().to_vec();
-            payload.extend_from_slice(&contract.to_bytes());
-            decode_frame(
-                StreamMsgType::Contract,
-                &payload,
-                0,
-                &authenticated,
-                &mut local_contracts,
-                &shutdown,
-                &mut delta_state,
-            );
-            assert_eq!(*local_contracts[&777], contract);
-            assert_eq!(Arc::ptr_eq(&assigned_arc, &local_contracts[&777]), same);
         }
     }
 
@@ -1468,6 +1452,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let primary_internal = primary.expect("Quote must emit a primary event");
         match expect_public(&primary_internal) {
@@ -1542,6 +1527,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let primary_internal = primary.expect("Restart must emit a primary event");
         match expect_public(&primary_internal) {
@@ -1587,6 +1573,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let primary_internal = primary.expect("Quote must emit a primary event");
         match expect_public(&primary_internal) {
@@ -1627,6 +1614,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         match primary {
             Some(FpssEventInternal::Unparseable) => {}
@@ -1657,6 +1645,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         match primary {
             Some(FpssEventInternal::Unparseable) => {}
@@ -1687,6 +1676,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         match primary {
             Some(FpssEventInternal::Unparseable) => {}
@@ -1696,51 +1686,247 @@ mod tests {
         }
     }
 
-    #[test]
-    fn decode_frame_ohlcvc_volume_count_are_unsigned() {
-        // Cumulative volume and trade count are unsigned 32-bit wire fields.
-        // A full-session volume on a liquid symbol routinely exceeds
-        // `i32::MAX`; on the wire that arrives as a 32-bit word whose top
-        // bit is set. Feeding the signed-i32 bit patterns `-2_069_356_102`
-        // (== `2_225_611_194_u32`) for volume and `-2_008_126_979`
-        // (== `2_286_840_317_u32`) for count must decode to the positive
-        // cumulative values, not sign-extended negatives.
-        //
-        // 9-field OHLCVC layout (server-seeded bar):
-        //   [contract_id, ms_of_day, open, high, low, close, volume,
-        //    count, price_type, date]
-        let fit_payload = encode_fit_row(&[
-            600,
-            34_200_000,
-            15_025,
-            15_100,
-            14_950,
-            15_080,
-            -2_069_356_102, // volume wire word (== 2_225_611_194_u32)
-            -2_008_126_979, // count wire word  (== 2_286_840_317_u32)
-            8,
-            20_250_428,
-        ]);
-        let mut local_contracts: FxHashMap<i32, Arc<Contract>> = FxHashMap::default();
-        local_contracts.insert(600, Arc::new(Contract::stock("QQQ")));
-        let authenticated = AtomicBool::new(true);
-        let shutdown = AtomicBool::new(false);
-        let mut delta_state = DeltaState::new();
-        let primary = decode_frame(
-            StreamMsgType::Ohlcvc,
-            &fit_payload,
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-        );
-        match primary {
-            Some(FpssEventInternal::Data(StreamData::Ohlcvc { volume, count, .. })) => {
-                assert_eq!(volume, 2_225_611_194_i64, "volume must decode as unsigned");
-                assert_eq!(count, 2_286_840_317_i64, "count must decode as unsigned");
+    // -----------------------------------------------------------------------
+    // OHLC bars
+    // -----------------------------------------------------------------------
+
+    /// One connection, fed encoded frames.
+    struct Session {
+        contracts: FxHashMap<i32, Arc<Contract>>,
+        delta: DeltaState,
+        /// Each contract's last trade: the wire carries the difference to it.
+        trades: FxHashMap<i32, [i32; TRADE_FIELDS]>,
+    }
+
+    /// `(symbol, ms_of_day, open, high, low, close, volume, count)`
+    type BarFields = (String, i32, f64, f64, f64, f64, i64, i64);
+
+    impl Session {
+        fn new() -> Self {
+            Self {
+                contracts: FxHashMap::default(),
+                delta: DeltaState::new(),
+                trades: FxHashMap::default(),
             }
-            other => panic!("expected decoded Ohlcvc, got {other:?}"),
+        }
+
+        /// The bar a frame puts ahead of its event, and the event.
+        fn feed(&mut self, code: StreamMsgType, payload: &[u8]) -> [Option<FpssEventInternal>; 2] {
+            let (authenticated, shutdown) = (AtomicBool::new(true), AtomicBool::new(false));
+            let mut bar = None;
+            let event = decode_frame(
+                code,
+                payload,
+                42,
+                &authenticated,
+                &mut self.contracts,
+                &shutdown,
+                &mut self.delta,
+                |ahead| bar = Some(ahead),
+            );
+            [bar, event]
+        }
+
+        fn assign(&mut self, id: i32, symbol: &str) {
+            let mut payload = id.to_be_bytes().to_vec();
+            payload.extend(Contract::stock(symbol).to_bytes());
+            self.feed(StreamMsgType::Contract, &payload);
+        }
+
+        /// The vendor's bar: OHLC, volume, count and price type.
+        fn bar(&mut self, id: i32, row: [i32; 7]) -> [Option<BarFields>; 2] {
+            let [o, h, l, c, volume, count, price_type] = row;
+            let row = [id, 1_000, o, h, l, c, volume, count, price_type, 20_260_701];
+            self.feed(StreamMsgType::Ohlcvc, &encode_fit_row(&row))
+                .map(|event| event.map(|event| fields(&event)))
+        }
+
+        /// The bar a trade puts ahead of itself.
+        fn trade(&mut self, id: i32, ms: i32, size: i32, price: (i32, i32)) -> Option<BarFields> {
+            let row = [ms, 1, size, 0, price.0, 57, price.1, 20_260_701];
+            let last = self.trades.insert(id, row).unwrap_or_default();
+            let mut wire = vec![id];
+            wire.extend(row.iter().zip(last).map(|(now, last)| now - last));
+            let [bar, trade] = self.feed(StreamMsgType::Trade, &encode_fit_row(&wire));
+            assert!(
+                matches!(&trade, Some(FpssEventInternal::Data(StreamData::Trade { size: s, .. })) if *s == size),
+                "the trade follows its bar, got {trade:?}"
+            );
+            bar.map(|bar| fields(&bar))
+        }
+    }
+
+    fn fields(event: &FpssEventInternal) -> BarFields {
+        match event {
+            FpssEventInternal::Data(StreamData::Ohlcvc {
+                contract,
+                ms_of_day,
+                open,
+                high,
+                low,
+                close,
+                volume,
+                count,
+                date: 20_260_701,
+                received_at_ns: 42,
+            }) => (
+                contract.symbol.to_string(),
+                *ms_of_day,
+                *open,
+                *high,
+                *low,
+                *close,
+                *volume,
+                *count,
+            ),
+            other => panic!("expected a bar, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bar_follows_the_trades_of_its_contract() {
+        let mut session = Session::new();
+        for (id, symbol) in [(7, "NVDA"), (8, "MU"), (9, "AMD")] {
+            session.assign(id, symbol);
+        }
+        let bar = |symbol: &str, ms, high, low, close, volume, count| {
+            Some((
+                symbol.to_string(),
+                ms,
+                206.0,
+                high,
+                low,
+                close,
+                volume,
+                count,
+            ))
+        };
+        // Volume and count are unsigned on the wire: these are
+        // 2_225_611_194 and 2_286_840_317.
+        let row = [
+            20_600,
+            20_650,
+            20_500,
+            20_600,
+            -2_069_356_102,
+            -2_008_126_979,
+            8,
+        ];
+        let first = |symbol| {
+            bar(
+                symbol,
+                1_000,
+                206.5,
+                205.0,
+                206.0,
+                2_225_611_194,
+                2_286_840_317,
+            )
+        };
+        assert_eq!(session.bar(7, row), [None, first("NVDA")]);
+        assert_eq!(session.bar(8, row), [None, first("MU")]);
+        // The vendor's bar counts the first trade already.
+        assert_eq!(session.trade(7, 1_000, 5, (20_600, 8)), None);
+        assert_eq!(session.trade(8, 1_000, 5, (20_600, 8)), None);
+        // 206.525 in a bar of cents is 206.52.
+        assert_eq!(
+            session.trade(7, 2_000, 7, (206_525, 7)),
+            bar(
+                "NVDA",
+                2_000,
+                206.52,
+                205.0,
+                206.52,
+                2_225_611_201,
+                2_286_840_318
+            )
+        );
+        // No bar has come for this contract.
+        assert_eq!(session.trade(9, 2_000, 1, (20_600, 8)), None);
+        assert_eq!(session.trade(9, 2_500, 1, (20_600, 8)), None);
+        // Another bar for a contract is neither delivered nor kept.
+        assert_eq!(session.bar(7, [1; 7]), [None, None]);
+        assert_eq!(
+            session.trade(7, 3_000, 3, (2_041, 9)),
+            bar(
+                "NVDA",
+                3_000,
+                206.52,
+                204.1,
+                204.1,
+                2_225_611_204,
+                2_286_840_319
+            )
+        );
+        assert_eq!(
+            session.trade(8, 3_000, 1, (20_600, 8)),
+            bar(
+                "MU",
+                3_000,
+                206.5,
+                205.0,
+                206.0,
+                2_225_611_195,
+                2_286_840_318
+            )
+        );
+
+        // The id sent again with its contract goes on with the bar; with
+        // another contract, the bar does not become that contract's.
+        session.assign(7, "NVDA");
+        assert!(session.trade(7, 4_000, 1, (20_600, 8)).is_some());
+        session.assign(7, "MSFT");
+        assert_eq!(session.trade(7, 5_000, 1, (20_600, 8)), None);
+
+        // A bar with no contract yet is delivered but, as in the terminal, not
+        // kept.
+        assert!(session.bar(99, row)[1].is_some());
+        assert_eq!(session.trade(99, 1_000, 1, (20_600, 8)), None);
+        assert_eq!(session.trade(99, 2_000, 1, (20_600, 8)), None);
+    }
+
+    #[test]
+    fn a_trade_price_is_cut_to_the_price_type_of_the_bar() {
+        for (price, bar_type, close) in [
+            ((206_425, 7), 8, 206.42),
+            ((-1_239, 7), 8, -1.23),
+            ((99, 6), 8, 0.0),
+            ((1_150_000, 4), 8, 1.15),
+            // Exact beyond the 32 bits the terminal computes it in.
+            ((5_000, 10), 4, 5_000.0),
+            ((i32::MAX, 1), 19, 0.0),
+            // Type 0 is an absent price.
+            ((i32::MAX, 0), 8, 0.0),
+            ((5, 8), 0, 0.0),
+        ] {
+            let mut session = Session::new();
+            session.assign(7, "NVDA");
+            session.bar(7, [0, 0, 0, 0, 1, 1, bar_type]);
+            session.trade(7, 1_000, 1, (0, 8));
+            let bar = session.trade(7, 2_000, 1, price).expect("a bar");
+            assert_eq!(bar.5, close, "{price:?} in {bar_type}");
+        }
+    }
+
+    #[test]
+    fn bars_start_over_with_the_session() {
+        for reset in [
+            StreamMsgType::Start,
+            StreamMsgType::Stop,
+            StreamMsgType::Restart,
+            StreamMsgType::Reconnected,
+        ] {
+            let mut session = Session::new();
+            session.assign(7, "NVDA");
+            session.bar(7, [20_600, 20_650, 20_500, 20_600, 10, 1, 8]);
+            session.trade(7, 1_000, 5, (20_600, 8));
+            assert!(session.trade(7, 2_000, 5, (20_600, 8)).is_some());
+
+            session.feed(reset, &[]);
+            session.trades.clear();
+            session.assign(7, "NVDA");
+            assert_eq!(session.trade(7, 3_000, 5, (20_600, 8)), None, "{reset:?}");
+            assert_eq!(session.trade(7, 4_000, 5, (20_600, 8)), None, "{reset:?}");
         }
     }
 
@@ -1903,6 +2089,7 @@ mod tests {
                 &mut local_contracts,
                 &shutdown,
                 &mut delta_state,
+                no_bar,
             )
             .expect("an index market value must decode");
             match expect_public(&evt) {
@@ -1970,6 +2157,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let evt = primary.expect("decode_frame must emit a primary MarketValue event");
         match expect_public(&evt) {
@@ -2015,6 +2203,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         match primary {
             Some(FpssEventInternal::Unparseable) => {}
@@ -2040,6 +2229,7 @@ mod tests {
             &mut local_contracts,
             &shutdown,
             &mut delta_state,
+            no_bar,
         );
         let evt = primary.expect("in-range Quote frame must emit a primary event");
         match expect_public(&evt) {

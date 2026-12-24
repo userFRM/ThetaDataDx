@@ -4,7 +4,6 @@ use thetadatadx::fpss::{StreamControl, StreamEvent};
 
 use crate::state::{AppState, FpssStatus};
 
-use super::bars::Bars;
 use super::format::fpss_event_to_ws_json;
 
 /// Start the FPSS -> WebSocket bridge via `Client::start_streaming()`.
@@ -21,7 +20,6 @@ use super::format::fpss_event_to_ws_json;
 /// establish the FPSS stream.
 pub fn start_fpss_bridge(state: AppState) -> Result<(), thetadatadx::Error> {
     let state_for_cb = state.clone();
-    let mut bars = Bars::default();
     state
         .client()
         .stream()
@@ -60,11 +58,7 @@ pub fn start_fpss_bridge(state: AppState) -> Result<(), thetadatadx::Error> {
                 _ => {}
             }
 
-            // The terminal sends a contract's bar ahead of each trade that
-            // changes it.
-            for event in bars.update(event).into_iter().flatten() {
-                state_for_cb.send_ws(|| fpss_event_to_ws_json(event, state_for_cb.strike_format()));
-            }
+            state_for_cb.send_ws(|| fpss_event_to_ws_json(event, state_for_cb.strike_format()));
         })?;
 
     // No forced status here: the FPSS status starts at DISCONNECTED and is

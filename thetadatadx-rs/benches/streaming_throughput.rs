@@ -355,6 +355,10 @@ fn decode_all(wire: &[u8]) -> u64 {
             &mut contracts,
             &shutdown,
             &mut delta,
+            |bar| {
+                black_box(bar);
+                events += 1;
+            },
         );
         events += u64::from(matches!(black_box(event), Some(FpssEventInternal::Data(_))));
     }

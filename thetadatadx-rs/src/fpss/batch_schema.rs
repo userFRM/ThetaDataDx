@@ -418,7 +418,6 @@ impl StreamBatchBuilder {
                 count,
                 date,
                 received_at_ns,
-                ..
             } => {
                 self.push_header(
                     event_type::OHLCVC,

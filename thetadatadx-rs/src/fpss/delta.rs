@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 
+use super::bar::Bar;
+
 use crate::tdbe::codec::fit::{FitReader, apply_deltas};
 
 /// Number of FIT fields per tick type (excluding the `contract_id` which is the
@@ -80,6 +82,8 @@ pub struct DeltaState {
     /// step costs one stack copy + one in-place add loop with zero
     /// allocations on the hot path.
     prev: FxHashMap<(Baseline, i32), TickFields>,
+    /// The current OHLC bar of each contract id that has one.
+    pub(super) bars: FxHashMap<i32, Bar>,
     /// Reusable scratch buffer for FIT decoding, avoiding per-tick allocation.
     alloc_buf: Vec<i32>,
     /// Set after `decode_tick` to indicate the last row was a DATE marker.
@@ -106,23 +110,25 @@ impl DeltaState {
         // (`MAX_DATA_FIELDS` data fields + 1 contract_id).
         Self {
             prev: FxHashMap::default(),
+            bars: FxHashMap::default(),
             alloc_buf: vec![0i32; MAX_DATA_FIELDS + 1],
             last_was_date: false,
             last_stop: None,
         }
     }
 
-    /// Clear all accumulated delta state.
+    /// Clear all accumulated delta state and the bars.
     ///
     /// Called on START/STOP (market open/close) signals to reset delta
     /// decompression: the contract-id read starts fresh after a session
-    /// boundary.
+    /// boundary, and so do the bars.
     ///
     /// Note: `last_stop` is intentionally NOT cleared here because STOP
     /// itself calls `clear()`, and the timestamp must survive to suppress
     /// stale-tick warnings for 5 seconds after the STOP signal.
     pub fn clear(&mut self) {
         self.prev.clear();
+        self.bars.clear();
         self.last_was_date = false;
     }
 

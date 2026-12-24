@@ -6079,7 +6079,7 @@ export interface OhlcTickWithColumns {
   symbols?: Array<string>
 }
 
-/** Streaming OHLCVC bar. */
+/** Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted. */
 export interface Ohlcvc {
   contract: Contract
   msOfDay: number

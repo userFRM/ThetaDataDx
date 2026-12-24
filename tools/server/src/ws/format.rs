@@ -534,7 +534,6 @@ mod tests {
                     close: 1e7,
                     volume: 1000,
                     count: 12,
-                    price_type: 8,
                     date: 20_260_617,
                     received_at_ns: 4,
                 }),

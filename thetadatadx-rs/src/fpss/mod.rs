@@ -30,6 +30,7 @@
 //! ```
 
 pub(crate) mod affinity;
+mod bar;
 #[cfg(feature = "arrow")]
 pub mod batch_reader;
 #[cfg(feature = "arrow")]
