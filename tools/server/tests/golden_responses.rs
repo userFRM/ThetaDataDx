@@ -69,6 +69,7 @@ const EDGES: &[(&str, &str, Edit)] = &[
         "stock_history_quote",
         |table| {
             let bid = column(table, "bid");
+            table.data_table.truncate(1);
             table.data_table[0].values[bid].data_type = Some(data_value::DataType::Price(Price {
                 value: i32::MIN,
                 r#type: 8,

@@ -15,6 +15,8 @@ fn a_waiting_tool_call_blocks_no_request_and_is_still_answered() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_thetadatadx-mcp-server"))
         .env("THETADATA_API_KEY", "test")
         .env("THETADATA_NEXUS_URL", format!("http://{address}"))
+        .env("THETADATA_MARKET_DATA_HOST", address.ip().to_string())
+        .env("THETADATA_MARKET_DATA_PORT", address.port().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
