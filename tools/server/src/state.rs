@@ -341,8 +341,7 @@ impl AppState {
     ///
     /// Returns the close signal for the NEW session. If another session
     /// was active, its close signal fires so that session sends a Close
-    /// frame and exits — the legacy terminal's drop-the-existing-client
-    /// behavior. `Notify::notify_one` stores a permit when the previous
+    /// frame and exits. `Notify::notify_one` stores a permit when the previous
     /// session has not reached its `notified().await` yet, so the
     /// replacement signal can never be lost to a race.
     pub fn begin_ws_session(&self) -> Arc<tokio::sync::Notify> {
@@ -361,7 +360,12 @@ impl AppState {
 
     /// Signal graceful server shutdown. Stops FPSS streaming if active.
     pub fn shutdown(&self) {
-        self.inner.client.stream().stop_streaming();
+        // Stopping waits for a start under way, which may be trying hosts that
+        // do not answer.
+        let stream = self.inner.client.stream();
+        if stream.is_streaming() {
+            stream.stop_streaming();
+        }
         self.inner.shutdown.notify_waiters();
     }
 

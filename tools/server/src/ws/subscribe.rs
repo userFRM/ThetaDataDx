@@ -117,6 +117,10 @@ fn python_dict_to_json(text: &str) -> String {
                 }
                 json.push('"');
             }
+            'N' => {
+                json.push_str("null");
+                chars.nth("one".len() - 1);
+            }
             _ => json.push(c.to_ascii_lowercase()),
         }
     }
@@ -445,12 +449,14 @@ fn command_subscriptions(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let contracts = if sec_type == "OPTION" {
+        // `expiration` and `strike` may be numbers or text that holds one:
+        // the terminal reads both, and ThetaData's samples send text.
         // Externally-sourced values are parsed fallibly, never narrowed
         // with `as`: a wrapped value would address a garbage contract
         // instead of surfacing the bad request.
         let exp_i64 = contract_obj
             .get("expiration")
-            .and_then(|v| v.as_i64())
+            .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
             .ok_or_else(|| "expiration must be an integer".to_string())?;
         let exp = i32::try_from(exp_i64)
             .map_err(|_| format!("expiration {exp_i64} exceeds i32 range"))?;
@@ -469,7 +475,9 @@ fn command_subscriptions(
         // verbatim; the default, matching the outbound WS frame) or a
         // dollar value (`550`, scaled to wire thousandths). Either way it
         // reaches `Contract::option_raw` in wire units.
-        let raw_strike = contract_obj.get("strike").and_then(|v| v.as_f64());
+        let raw_strike = contract_obj
+            .get("strike")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
         let strike = match strike_format {
             StrikeFormat::Terminal => parse_strike_thousandths(raw_strike),
             StrikeFormat::Dollars => parse_strike_dollars(raw_strike),
@@ -714,14 +722,38 @@ mod tests {
             // Python writes a string that holds a single quote in double
             // quotes, and one that holds both kinds with an escape.
             (
-                r#"{'add': False, 'a': "O'X", 'b': 'say "T"', 'c': 'O\'X "T"', 'd': 'x\\'}"#,
-                r#"{"add": false, "a": "O'X", "b": "say \"T\"", "c": "O'X \"T\"", "d": "x\\"}"#,
+                r#"{'add': False, 'n': None, 'a': "O'X", 'b': 'say "T"', 'c': 'O\'X "T"', 'd': 'x\\'}"#,
+                r#"{"add": false, "n": null, "a": "O'X", "b": "say \"T\"", "c": "O'X \"T\"", "d": "x\\"}"#,
             ),
         ] {
             let read = read_message(python).expect("the dict reads");
             assert_eq!(read, read_message(json).expect("the JSON reads"));
         }
         assert!(read_message("{'msg_type': 'STREAM'").is_none());
+    }
+
+    /// The option contract as ThetaData's samples send it, every value text.
+    #[test]
+    fn an_option_contract_sent_as_text_subscribes() {
+        let message = read_message(
+            "{'contract': {'root': 'SPXW', 'expiration': '20240315', \
+             'strike': '4800000', 'right': 'C'}}",
+        )
+        .expect("the dict reads");
+        let plan = |strike_format| {
+            command_subscriptions(
+                "TRADE",
+                "OPTION",
+                message.get("contract").expect("a contract"),
+                strike_format,
+            )
+        };
+        assert_eq!(
+            plan(StrikeFormat::Terminal),
+            Ok(vec![
+                Contract::option_raw("SPXW", 20_240_315, true, 4_800_000).trade()
+            ])
+        );
     }
 
     // -----------------------------------------------------------------------

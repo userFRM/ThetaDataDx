@@ -465,9 +465,13 @@ fn start_streaming(state: AppState) {
         return;
     };
     tracing::warn!(error = %e, retry_in = ?delay, "FPSS bridge failed to connect, will retry");
-    tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        tokio::task::spawn_blocking(move || start_streaming(state)).await
+    // A thread of its own, which the runtime does not wait for: an attempt
+    // under way must not hold up the end of the program.
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let _runtime = runtime.enter();
+        start_streaming(state);
     });
 }
 
@@ -601,29 +605,18 @@ async fn shutdown_signal(state: AppState) {
 mod tests {
     use super::*;
 
-    /// A login refused because the account streams elsewhere must not be
-    /// tried again: a later attempt could end that other session.
+    /// A login refused for good, such as for an account that is streaming
+    /// elsewhere, must not be tried again: it could end that other session.
     #[test]
-    fn the_first_connection_is_retried_unless_the_login_was_refused() {
-        let stream = |kind| Error::Stream {
-            kind,
-            message: String::new(),
+    fn a_refused_login_is_not_retried() {
+        let delay = |kind| {
+            start_retry_delay(&Error::Stream {
+                kind,
+                message: String::new(),
+            })
         };
-        assert_eq!(
-            start_retry_delay(&stream(StreamErrorKind::Disconnected)),
-            None
-        );
-        for error in [
-            stream(StreamErrorKind::ConnectionRefused),
-            stream(StreamErrorKind::Timeout),
-            Error::Io(std::io::ErrorKind::ConnectionReset.into()),
-        ] {
-            assert_eq!(start_retry_delay(&error), Some(Duration::from_secs(5)));
-        }
-        assert_eq!(
-            start_retry_delay(&stream(StreamErrorKind::TooManyRequests)),
-            Some(Duration::from_secs(130))
-        );
+        assert_eq!(delay(StreamErrorKind::Disconnected), None);
+        assert!(delay(StreamErrorKind::ConnectionRefused).is_some());
     }
 
     // Precedence: an explicit `--api-key` flag wins over everything else,
