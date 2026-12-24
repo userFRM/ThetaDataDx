@@ -1,6 +1,7 @@
 //! The OHLC bar of each traded contract, kept current as the terminal does.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use thetadatadx::fpss::protocol::Contract;
@@ -24,19 +25,27 @@ struct Bar {
 }
 
 impl Bars {
-    /// Take the next event of the stream. For a trade that changes its
-    /// contract's bar, returns the bar to send ahead of it.
-    pub(super) fn update(&mut self, event: &StreamEvent) -> Option<StreamEvent> {
+    /// Take the next event of the stream and return the events to send for it,
+    /// in order: a trade that changes its contract's bar goes behind the bar,
+    /// and a second bar of the vendor's is not sent.
+    pub(super) fn update<'a>(&'a mut self, event: &'a StreamEvent) -> [Option<&'a StreamEvent>; 2] {
         match event {
             StreamEvent::Data(StreamData::Ohlcvc { contract, .. })
                 if contract.sec_type != SecType::Unknown =>
             {
-                let bar = Bar {
-                    event: event.clone(),
-                    counts_next: true,
-                };
-                self.0.insert(key(contract), bar);
-                None
+                match self.0.entry(key(contract)) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Bar {
+                            event: event.clone(),
+                            counts_next: true,
+                        });
+                    }
+                    // The terminal keeps its own, which holds every trade since.
+                    Entry::Occupied(_) => {
+                        tracing::warn!(%contract, "a contract that has an OHLC bar got another; ignored");
+                        return [None, None];
+                    }
+                }
             }
             StreamEvent::Data(StreamData::Trade {
                 contract,
@@ -45,41 +54,39 @@ impl Bars {
                 price,
                 ..
             }) => {
-                let bar = self.0.get_mut(&key(contract))?;
-                if std::mem::take(&mut bar.counts_next) {
-                    return None;
-                }
-                if let StreamEvent::Data(StreamData::Ohlcvc {
-                    ms_of_day: time,
-                    high,
-                    low,
-                    close,
-                    volume,
-                    count,
-                    price_type,
-                    ..
-                }) = &mut bar.event
+                if let Some(bar) = self.0.get_mut(&key(contract))
+                    && !std::mem::take(&mut bar.counts_next)
                 {
-                    *time = *ms_of_day;
-                    *close = in_price_type(*price, *price_type);
-                    *high = high.max(*close);
-                    *low = low.min(*close);
-                    *volume += i64::from(*size);
-                    *count += 1;
+                    if let StreamEvent::Data(StreamData::Ohlcvc {
+                        ms_of_day: time,
+                        high,
+                        low,
+                        close,
+                        volume,
+                        count,
+                        price_type,
+                        ..
+                    }) = &mut bar.event
+                    {
+                        *time = *ms_of_day;
+                        *close = in_price_type(*price, *price_type);
+                        *high = high.max(*close);
+                        *low = low.min(*close);
+                        *volume += i64::from(*size);
+                        *count += 1;
+                    }
+                    return [Some(&bar.event), Some(event)];
                 }
-                Some(bar.event.clone())
             }
             // The contracts, and their bars, start over with the session.
             StreamEvent::Control(
                 StreamControl::MarketOpen
                 | StreamControl::MarketClose
                 | StreamControl::Disconnected { .. },
-            ) => {
-                self.0.clear();
-                None
-            }
-            _ => None,
+            ) => self.0.clear(),
+            _ => {}
         }
+        [None, Some(event)]
     }
 }
 
@@ -132,9 +139,11 @@ mod tests {
     }
 
     /// `(ms_of_day, open, high, low, close, volume, count)` of the bar sent
-    /// ahead of `event`.
-    fn sent(bars: &mut Bars, event: &StreamEvent) -> Option<(i32, f64, f64, f64, f64, i64, i64)> {
-        match bars.update(event)? {
+    /// ahead of `event`, or `None` for `event` alone.
+    fn ahead(bars: &mut Bars, event: &StreamEvent) -> Option<(i32, f64, f64, f64, f64, i64, i64)> {
+        let [bar, sent] = bars.update(event);
+        assert!(sent.is_some_and(|sent| std::ptr::eq(sent, event)));
+        match bar? {
             StreamEvent::Data(StreamData::Ohlcvc {
                 ms_of_day,
                 open,
@@ -144,7 +153,7 @@ mod tests {
                 volume,
                 count,
                 ..
-            }) => Some((ms_of_day, open, high, low, close, volume, count)),
+            }) => Some((*ms_of_day, *open, *high, *low, *close, *volume, *count)),
             other => panic!("expected a bar, got {other:?}"),
         }
     }
@@ -156,23 +165,25 @@ mod tests {
             Arc::new(Contract::stock("NVDA")),
             Arc::new(Contract::stock("MU")),
         );
-        assert_eq!(sent(&mut bars, &bar(&nvda)), None);
+        assert_eq!(ahead(&mut bars, &bar(&nvda)), None);
         // The vendor's bar counts the first trade already.
-        assert_eq!(sent(&mut bars, &trade(&nvda, 1_000, 206.0, 5)), None);
+        assert_eq!(ahead(&mut bars, &trade(&nvda, 1_000, 206.0, 5)), None);
         // No bar has come for this contract.
-        assert_eq!(sent(&mut bars, &trade(&mu, 1_500, 1053.7, 5)), None);
+        assert_eq!(ahead(&mut bars, &trade(&mu, 1_500, 1053.7, 5)), None);
         assert_eq!(
-            sent(&mut bars, &trade(&nvda, 2_000, 206.525, 7)),
+            ahead(&mut bars, &trade(&nvda, 2_000, 206.525, 7)),
             Some((2_000, 206.0, 206.52, 205.0, 206.52, 1_007, 11))
         );
+        // Another bar for the contract is neither sent nor kept.
+        assert!(matches!(bars.update(&bar(&nvda)), [None, None]));
         assert_eq!(
-            sent(&mut bars, &trade(&nvda, 3_000, 204.1, 3)),
+            ahead(&mut bars, &trade(&nvda, 3_000, 204.1, 3)),
             Some((3_000, 206.0, 206.52, 204.1, 204.1, 1_010, 12))
         );
 
         let stop = StreamEvent::Control(StreamControl::MarketClose);
-        assert_eq!(sent(&mut bars, &stop), None);
-        assert_eq!(sent(&mut bars, &trade(&nvda, 4_000, 206.0, 1)), None);
+        assert_eq!(ahead(&mut bars, &stop), None);
+        assert_eq!(ahead(&mut bars, &trade(&nvda, 4_000, 206.0, 1)), None);
     }
 
     #[test]
