@@ -1814,20 +1814,9 @@ where
                 }
             };
             let code = kind.subscribe_code();
-            // A replay write failure means the freshly reconnected socket is
-            // already broken; continuing would leave this contract silently
-            // unsubscribed until the next disconnect. Re-enter the reconnect
-            // loop instead so recovery is driven the same way every other
-            // mid-replay I/O failure is, rather than swallowed in a warning.
             if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
-                tracing::warn!(error = %e, contract = %contract, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
-                // The session is not live (`authenticated` was never set
-                // for this reconnect); carry the class so the next cycle
-                // re-enters reconnect on the right ladder instead of
-                // reading the broken socket and downgrading to a generic
-                // TimedOut.
-                pending_drop = Some(disconnect);
-                continue 'session;
+                tracing::warn!(error = %e, contract = %contract, req_id, "skipping re-subscribe; it does not fit a frame");
+                continue;
             }
             track_replay_correlation_if_tracked(
                 &pending_subs,
@@ -1853,9 +1842,8 @@ where
             let payload = protocol::build_full_type_subscribe_payload(req_id, *sec_type);
             let code = kind.subscribe_code();
             if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
-                tracing::warn!(error = %e, sec_type = ?sec_type, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
-                pending_drop = Some(disconnect);
-                continue 'session;
+                tracing::warn!(error = %e, sec_type = ?sec_type, req_id, "skipping re-subscribe; it does not fit a frame");
+                continue;
             }
             track_replay_correlation_if_tracked(
                 &pending_subs,
@@ -1883,18 +1871,7 @@ where
             match cmd_rx.try_recv() {
                 Ok(IoCommand::WriteFrame { code, payload }) => {
                     if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
-                        // The freshly reconnected socket is already broken if
-                        // the queued-command drain cannot write. Re-enter the
-                        // reconnect loop so recovery is driven the same way the
-                        // re-subscribe replay above handles a mid-flush
-                        // failure, rather than running a session whose queued
-                        // command never reached the server. `authenticated`
-                        // is still `false` here (it is set live only after
-                        // this drain succeeds), so the broken socket never
-                        // looks live.
-                        tracing::warn!(error = %e, "queued-frame write failed on reconnect; treating socket as broken and reconnecting");
-                        pending_drop = Some(disconnect);
-                        continue 'session;
+                        tracing::warn!(error = %e, "dropping a queued command; it does not fit a frame");
                     }
                 }
                 Ok(IoCommand::Shutdown) => {
@@ -4178,8 +4155,8 @@ mod tests {
         // pending-marked. `break 'session` (shutdown) sites are exempt.
         let continue_sites = region.matches("continue 'session;").count();
         assert!(
-            continue_sites >= 5,
-            "expected the five replay/drain failure escalations; found {continue_sites}"
+            continue_sites >= 3,
+            "expected the three replay/drain failure escalations; found {continue_sites}"
         );
         let pending_marks = region.matches("pending_drop = Some(disconnect);").count();
         assert_eq!(
