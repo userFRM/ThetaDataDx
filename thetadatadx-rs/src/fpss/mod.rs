@@ -212,7 +212,7 @@ const COMMAND_QUEUE_RETRY: Duration = Duration::from_millis(1);
 #[non_exhaustive]
 pub enum StreamError {
     /// Could not connect to any FPSS server (TLS handshake failed, no
-    /// route, DNS failure, etc.).
+    /// route, DNS failure, etc.), or the server takes no login for now.
     #[error("connection refused: {0}")]
     ConnectionRefused(String),
 
@@ -225,7 +225,8 @@ pub enum StreamError {
     #[error("protocol error: {0}")]
     Protocol(String),
 
-    /// Server closed the connection.
+    /// Server closed the connection, or refused the account's login for a
+    /// reason that a retry does not change.
     #[error("disconnected: {0}")]
     Disconnected(String),
 
