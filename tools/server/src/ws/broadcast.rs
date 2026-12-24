@@ -63,8 +63,7 @@ pub fn start_fpss_bridge(state: AppState) -> Result<(), thetadatadx::Error> {
             // The terminal sends a contract's bar ahead of each trade that
             // changes it.
             for event in bars.update(event).into_iter().flatten() {
-                state_for_cb
-                    .broadcast_ws(|| fpss_event_to_ws_json(event, state_for_cb.strike_format()));
+                state_for_cb.send_ws(|| fpss_event_to_ws_json(event, state_for_cb.strike_format()));
             }
         })?;
 

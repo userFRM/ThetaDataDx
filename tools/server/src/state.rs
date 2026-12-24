@@ -1,15 +1,15 @@
 //! Shared application state for the REST + WebSocket server.
 //!
-//! Holds the unified `Client` client, connection flags, per-client
-//! WebSocket channels, and shutdown plumbing. All fields are `Send + Sync`
+//! Holds the unified `Client` client, connection flags, the WebSocket
+//! session, and shutdown plumbing. All fields are `Send + Sync`
 //! behind `Arc` so axum can cheaply clone state into each handler.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::ws::Utf8Bytes;
 use thetadatadx::{Client, MarketDataClient};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 /// Default per-client channel capacity: the terminal's default
 /// `ws_queue_depth`. A full-trade stream at 200,000 trades a second is 600,000
@@ -99,44 +99,47 @@ impl FpssStatus {
     }
 }
 
-/// Close signal of the currently active WebSocket session, if any.
+/// The active WebSocket session, if any.
 ///
 /// Single-client semantics with REPLACEMENT: when a new client connects,
 /// the previous session's `Notify` fires and that session closes its
 /// socket. The terminal also serves the newest client alone, but leaves the
 /// one before it connected without data. A plain `Mutex` (never held across
-/// `.await`) is sufficient; the critical sections are pointer swaps.
+/// `.await`) is sufficient, and only the event-dispatch thread takes it often.
 #[derive(Default)]
-struct WsSessionSlot(std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>);
+struct WsSessionSlot(Mutex<Option<WsSession>>);
+
+struct WsSession {
+    close: Arc<Notify>,
+    events: mpsc::Sender<Utf8Bytes>,
+}
 
 impl WsSessionSlot {
+    fn lock(&self) -> MutexGuard<'_, Option<WsSession>> {
+        // The slot is whole whatever panicked while it was held.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// See [`AppState::begin_ws_session`].
-    fn begin(&self) -> Arc<tokio::sync::Notify> {
-        let session = Arc::new(tokio::sync::Notify::new());
-        let previous = self
-            .0
-            .lock()
-            .expect("ws session lock is never poisoned: critical sections cannot panic")
-            .replace(Arc::clone(&session));
-        if let Some(previous) = previous {
+    fn begin(&self) -> (Arc<Notify>, mpsc::Receiver<Utf8Bytes>) {
+        let close = Arc::new(Notify::new());
+        let (events, queue) = mpsc::channel(ws_client_capacity());
+        let mut slot = self.lock();
+        if let Some(previous) = slot.as_ref() {
             tracing::info!("new WebSocket client connected; closing the existing session");
-            previous.notify_one();
+            previous.close.notify_one();
         }
-        session
+        *slot = Some(WsSession {
+            close: Arc::clone(&close),
+            events,
+        });
+        (close, queue)
     }
 
     /// See [`AppState::end_ws_session`].
-    fn end(&self, session: &Arc<tokio::sync::Notify>) {
-        let mut slot = self
-            .0
-            .lock()
-            .expect("ws session lock is never poisoned: critical sections cannot panic");
-        if slot
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, session))
-        {
-            *slot = None;
-        }
+    fn end(&self, session: &Arc<Notify>) {
+        self.lock()
+            .take_if(|current| Arc::ptr_eq(&current.close, session));
     }
 }
 
@@ -154,16 +157,12 @@ struct Inner {
     /// FPSS channel health (set by the FPSS bridge callback from stream
     /// control events). Holds a [`FpssStatus`] discriminant.
     fpss_status: AtomicU8,
-    /// Per-client channels: FPSS events -> WebSocket clients (zero-copy fan-out).
-    /// Never held across an await, so the event-dispatch thread and the
-    /// sessions share it.
-    ws_clients: RwLock<Vec<mpsc::Sender<Utf8Bytes>>>,
     /// Shutdown signal.
-    shutdown: tokio::sync::Notify,
+    shutdown: Notify,
     /// The currently active WebSocket session (see [`WsSessionSlot`]).
     ws_session: WsSessionSlot,
     /// Per-client WS-send drops: a slow client whose bounded mpsc channel is
-    /// full when [`AppState::broadcast_ws`] tries to fan an event to it.
+    /// full when [`AppState::send_ws`] queues an event for it.
     /// The warning it drives is rate-limited, so one lagged client under a
     /// firehose cannot flood stderr with a warning per event.
     ws_client_dropped: AtomicU64,
@@ -183,8 +182,7 @@ impl AppState {
                 client,
                 mdds_connected: AtomicBool::new(true),
                 fpss_status: AtomicU8::new(FpssStatus::Disconnected.as_u8()),
-                ws_clients: RwLock::new(Vec::new()),
-                shutdown: tokio::sync::Notify::new(),
+                shutdown: Notify::new(),
                 ws_session: WsSessionSlot::default(),
                 ws_client_dropped: AtomicU64::new(0),
                 strike_format,
@@ -236,82 +234,42 @@ impl AppState {
             .store(status.as_u8(), Ordering::Release);
     }
 
-    /// Register a new WS client, returning the receiver half of its channel.
-    pub fn register_ws_client(&self) -> mpsc::Receiver<Utf8Bytes> {
-        let (tx, rx) = mpsc::channel(ws_client_capacity());
-        self.clients_mut().push(tx);
-        rx
-    }
-
-    fn clients_mut(&self) -> std::sync::RwLockWriteGuard<'_, Vec<mpsc::Sender<Utf8Bytes>>> {
-        // No critical section can panic, so a poisoned lock holds a whole list.
-        self.inner
-            .ws_clients
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Fan out an event's JSON, written by `write` only when a WebSocket client
-    /// is connected, to every connected client (zero-copy).
+    /// Queue an event's JSON, written by `write` only when a WebSocket client
+    /// is connected, for that client.
     ///
     /// Called on the event-dispatch thread, so it never blocks: a client whose
-    /// channel is full loses the event and the server logs a rate-limited
-    /// warning (one per [`WS_DROP_WARN_EVERY_N`] drops); a closed client is
-    /// pruned.
-    pub fn broadcast_ws(&self, write: impl FnOnce() -> Option<String>) {
-        let mut saw_closed = false;
-        {
-            let clients = self
+    /// queue is full loses the event and the server logs a rate-limited
+    /// warning (one per [`WS_DROP_WARN_EVERY_N`] drops).
+    pub fn send_ws(&self, write: impl FnOnce() -> Option<String>) {
+        let slot = self.inner.ws_session.lock();
+        let Some(session) = slot.as_ref() else { return };
+        let Some(json) = write() else { return };
+        // A closed queue belongs to a session about to leave the slot.
+        if let Err(mpsc::error::TrySendError::Full(_)) = session.events.try_send(json.into()) {
+            let dropped = self
                 .inner
-                .ws_clients
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            if clients.is_empty() {
-                return;
-            }
-            let Some(json) = write() else { return };
-            let event = Utf8Bytes::from(json);
-            for tx in clients.iter() {
-                match tx.try_send(event.clone()) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        let dropped = self
-                            .inner
-                            .ws_client_dropped
-                            .fetch_add(1, Ordering::Relaxed)
-                            .wrapping_add(1);
-                        if dropped.is_multiple_of(WS_DROP_WARN_EVERY_N) {
-                            tracing::warn!(
-                                dropped_total = dropped,
-                                warn_every_n = WS_DROP_WARN_EVERY_N,
-                                "WebSocket client lagged, dropping events"
-                            );
-                        }
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        saw_closed = true;
-                    }
-                }
+                .ws_client_dropped
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1);
+            if dropped.is_multiple_of(WS_DROP_WARN_EVERY_N) {
+                tracing::warn!(
+                    dropped_total = dropped,
+                    warn_every_n = WS_DROP_WARN_EVERY_N,
+                    "WebSocket client lagged, dropping events"
+                );
             }
         }
-        if saw_closed {
-            self.cleanup_ws_clients();
-        }
-    }
-
-    /// Remove senders whose receivers have been dropped (client disconnected).
-    pub fn cleanup_ws_clients(&self) {
-        self.clients_mut().retain(|tx| !tx.is_closed());
     }
 
     /// Begin a WebSocket session, atomically replacing any active one.
     ///
-    /// Returns the close signal for the NEW session. If another session
+    /// Returns the close signal and the event queue of the NEW session. If
+    /// another session
     /// was active, its close signal fires so that session sends a Close
     /// frame and exits. `Notify::notify_one` stores a permit when the previous
     /// session has not reached its `notified().await` yet, so the
     /// replacement signal can never be lost to a race.
-    pub fn begin_ws_session(&self) -> Arc<tokio::sync::Notify> {
+    pub fn begin_ws_session(&self) -> (Arc<Notify>, mpsc::Receiver<Utf8Bytes>) {
         self.inner.ws_session.begin()
     }
 
@@ -321,7 +279,7 @@ impl AppState {
     /// Clears the active slot only when `session` is still the current
     /// one — a replaced session exiting late must not evict its
     /// replacement.
-    pub fn end_ws_session(&self, session: &Arc<tokio::sync::Notify>) {
+    pub fn end_ws_session(&self, session: &Arc<Notify>) {
         self.inner.ws_session.end(session);
     }
 
@@ -399,7 +357,7 @@ mod tests {
     #[tokio::test]
     async fn second_session_fires_first_sessions_close_signal() {
         let slot = WsSessionSlot::default();
-        let first = slot.begin();
+        let (first, mut queue) = slot.begin();
         let _second = slot.begin();
 
         // `notify_one` stores a permit, so the displaced session
@@ -407,6 +365,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), first.notified())
             .await
             .expect("displaced session must observe its close signal");
+        assert!(queue.recv().await.is_none(), "it gets no further events");
     }
 
     /// A replaced session exiting late must not evict its replacement
@@ -414,8 +373,8 @@ mod tests {
     #[tokio::test]
     async fn stale_session_end_does_not_evict_replacement() {
         let slot = WsSessionSlot::default();
-        let first = slot.begin();
-        let second = slot.begin();
+        let (first, _) = slot.begin();
+        let (second, _) = slot.begin();
 
         slot.end(&first);
         let _third = slot.begin();
@@ -427,7 +386,7 @@ mod tests {
     #[tokio::test]
     async fn first_session_begin_fires_no_signal() {
         let slot = WsSessionSlot::default();
-        let only = slot.begin();
+        let (only, _) = slot.begin();
         let waited =
             tokio::time::timeout(std::time::Duration::from_millis(50), only.notified()).await;
         assert!(

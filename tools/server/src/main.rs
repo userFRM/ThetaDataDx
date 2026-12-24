@@ -467,10 +467,8 @@ fn start_streaming(state: AppState) {
     tracing::warn!(error = %e, retry_in = ?delay, "FPSS bridge failed to connect, will retry");
     // A thread of its own, which the runtime does not wait for: an attempt
     // under way must not hold up the end of the program.
-    let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         std::thread::sleep(delay);
-        let _runtime = runtime.enter();
         start_streaming(state);
     });
 }

@@ -82,6 +82,8 @@ impl Bars {
             StreamEvent::Control(
                 StreamControl::MarketOpen
                 | StreamControl::MarketClose
+                | StreamControl::Restart
+                | StreamControl::ReconnectedServer
                 | StreamControl::Disconnected { .. },
             ) => self.0.clear(),
             _ => {}
