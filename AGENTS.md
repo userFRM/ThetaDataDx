@@ -47,8 +47,10 @@ Do not apply the data rule to an engineering decision. That leaves performance o
 a number the vendor picked badly.
 
 **Nothing derived that the vendor did not send.** No greeks computed here, no implied volatility, no
-aggressor side, no bars built from trades. The vendor's own bar is served as it arrived. Where a
-value is computed locally, the surface that exposes it says so.
+aggressor side, no bars built from trades. The vendor's own bar is served as it arrived, except on
+the local server's WebSocket: the vendor sends it once per contract, and the server adds every later
+trade to it because the terminal does. Where a value is computed locally, the surface that exposes
+it says so.
 
 The test for whether an accessor belongs: does it decode something the wire carried? A condition
 code, a bit in a flag word, a volume type: yes. Arithmetic on a timestamp against constants chosen

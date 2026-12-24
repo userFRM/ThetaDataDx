@@ -23,6 +23,7 @@
 //! / stop command is well under 200 bytes; anything larger is attack-shaped
 //! and discarded before `sonic_rs::from_str` touches it.
 
+mod bars;
 mod broadcast;
 mod contract_map;
 mod format;

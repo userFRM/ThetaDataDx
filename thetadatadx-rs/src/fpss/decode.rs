@@ -541,6 +541,8 @@ pub fn decode_frame(
                         close: c,
                         volume,
                         count,
+                        #[cfg(feature = "__internal")]
+                        price_type: pt,
                         date: buf[8],
                         received_at_ns,
                     }))

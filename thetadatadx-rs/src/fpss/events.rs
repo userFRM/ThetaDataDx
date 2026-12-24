@@ -142,6 +142,11 @@ pub enum StreamData {
         volume: i64,
         /// Number of trades aggregated into the bar.
         count: i64,
+        /// Price type the vendor sent the bar's prices in. The local server
+        /// needs it to bring the bar up to date as the terminal does.
+        #[cfg(feature = "__internal")]
+        #[doc(hidden)]
+        price_type: i32,
         /// Trading date as `YYYYMMDD`.
         date: i32,
         /// Wall-clock nanoseconds since UNIX epoch, captured at frame decode time.
