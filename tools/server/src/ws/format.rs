@@ -2,10 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use thetadatadx::SecType;
 use thetadatadx::fpss::protocol::Contract;
-use thetadatadx::fpss::{
-    StreamControl, StreamData, StreamEvent, UNRESOLVED_CONTRACT_SYMBOL_PREFIX,
-};
+use thetadatadx::fpss::{StreamControl, StreamData, StreamEvent};
 
 use crate::state::StrikeFormat;
 
@@ -199,34 +198,15 @@ pub(super) fn fpss_event_to_ws_json(
                 _ => return None,
             };
 
-            // The event always carries an `Arc<Contract>` directly; the
-            // bridge mirrors that into `peeked_contract`. The unresolved-
-            // contract sentinel (`sec_type == SecType::Unknown`) carries
-            // the wire id under the `__pending:<id>` prefix on its
-            // `symbol`. Surface that as a top-level
-            // `unresolved_contract_id` integer so operators can
-            // correlate the pre-`ContractAssigned` tick with the
-            // matching control frame downstream — without leaking the
-            // wire id onto the resolved-contract path.
-            //
-            // Previously this branch silently emitted an empty
-            // `Contract` object for unresolved ticks, leaving operators
-            // no way to disambiguate a backlog of pre-ContractAssigned
-            // ticks from a serialisation regression.
             let mut msg_obj = sonic_rs::Object::new();
             msg_obj.insert(
                 "header",
                 sonic_rs::json!({ "type": event_type, "status": status }),
             );
             match peeked_contract {
-                Some(c) if is_unresolved_contract(c) => {
-                    // Pre-ContractAssigned tick. Emit a `pending`
-                    // contract status header and the parsed wire id.
-                    msg_obj.insert("contract", sonic_rs::json!({ "status": "pending" }));
-                    if let Some(id) = parse_unresolved_contract_id(&c.symbol) {
-                        msg_obj.insert("unresolved_contract_id", sonic_rs::Value::from(id));
-                    }
-                }
+                // A tick ahead of its contract assignment, or behind the
+                // STOP that cleared it. The terminal sends nothing for it.
+                Some(c) if c.sec_type == SecType::Unknown => return None,
                 Some(c) => {
                     msg_obj.insert("contract", contract_to_json(c, strike_format));
                 }
@@ -304,27 +284,6 @@ pub(super) fn fpss_event_to_ws_json(
 
         _ => None,
     }
-}
-
-/// Whether `c` is the unresolved-contract sentinel emitted by the FPSS
-/// decoder when a tick arrives before its matching `ContractAssigned`
-/// frame. The canonical, type-safe check is `sec_type ==
-/// SecType::Unknown`; the secondary `symbol` check below is a defensive
-/// fence that catches the unlikely case of a real contract whose
-/// type-tag round-trips to `Unknown` from a downstream decoder bug.
-fn is_unresolved_contract(c: &Contract) -> bool {
-    c.sec_type == thetadatadx::SecType::Unknown
-        && c.symbol.starts_with(UNRESOLVED_CONTRACT_SYMBOL_PREFIX)
-}
-
-/// Parse the wire id out of an unresolved-contract sentinel's symbol
-/// (`__pending:<id>` -> `<id>`). Returns `None` if the suffix is not a
-/// valid `i32`; the WS payload then omits the field rather than emitting
-/// a garbage value.
-fn parse_unresolved_contract_id(symbol: &str) -> Option<i32> {
-    symbol
-        .strip_prefix(UNRESOLVED_CONTRACT_SYMBOL_PREFIX)
-        .and_then(|s| s.parse::<i32>().ok())
 }
 
 /// Convert a `Contract` to the terminal's v3 WebSocket contract object.
@@ -581,48 +540,6 @@ mod tests {
         );
     }
 
-    /// Pre-`ContractAssigned` ticks carry the unresolved-contract
-    /// sentinel whose `symbol` is
-    /// `__pending:<id>`. The WS payload must surface
-    /// `unresolved_contract_id: <id>` (top-level integer) and emit
-    /// `contract: {"status": "pending"}` so operators can correlate
-    /// the pre-ContractAssigned tick with the matching control frame
-    /// downstream.
-    #[test]
-    fn unresolved_sentinel_surfaces_wire_id_to_ws_payload() {
-        let unresolved = Arc::new(Contract::pending(42));
-        let event = make_quote(Arc::clone(&unresolved));
-        let json = fpss_event_to_ws_json(
-            &event,
-            Some(&unresolved),
-            "CONNECTED",
-            StrikeFormat::Terminal,
-        )
-        .expect("serialization must succeed for an unresolved sentinel");
-
-        assert!(
-            json.contains("\"unresolved_contract_id\":42"),
-            "WS payload must surface the wire id from the `__pending:` \
-             prefix as a top-level integer: {json}"
-        );
-        assert!(
-            json.contains("\"status\":\"pending\""),
-            "WS payload must mark the contract envelope as pending: {json}"
-        );
-        // The `__pending:` prefix MUST NOT leak into the JSON as a
-        // symbol — that's a diagnostic payload, not a real ticker.
-        assert!(
-            !json.contains("__pending:"),
-            "WS payload must NOT echo the diagnostic prefix: {json}"
-        );
-        // The resolved-contract path's `id` field stays absent.
-        assert!(
-            !json.contains("\"id\":"),
-            "the resolved-contract `id` field is for `ContractAssigned` \
-             control frames only: {json}"
-        );
-    }
-
     /// Every stream-request outcome serialises as its documented
     /// verification token, never the Rust variant identifier. A Debug
     /// rendering here would leak `Subscribed` / `MaxStreamsReached` /
@@ -829,27 +746,14 @@ mod tests {
             .is_none(),
             "OpenInterest must not emit an OPEN_INTEREST frame"
         );
-    }
 
-    /// A resolved Quote whose `peeked_contract` is the live mapped
-    /// contract serialises the same way regardless of the
-    /// unresolved-sentinel handling: only the unresolved branch differs.
-    #[test]
-    fn resolved_contract_path_serialises_unchanged() {
-        let resolved = Arc::new(Contract::stock("SPY"));
-        let event = make_quote(Arc::clone(&resolved));
-        let json =
-            fpss_event_to_ws_json(&event, Some(&resolved), "CONNECTED", StrikeFormat::Terminal)
-                .expect("serialization must succeed for a resolved contract");
-
-        assert!(json.contains("\"root\":\"SPY\""));
+        // A tick whose contract was never assigned, or was cleared by a STOP.
+        let unknown = Arc::new(Contract::pending(42));
+        let quote = make_quote(Arc::clone(&unknown));
         assert!(
-            !json.contains("\"unresolved_contract_id\""),
-            "resolved-contract path must NOT emit the unresolved diagnostic: {json}"
-        );
-        assert!(
-            !json.contains("\"status\":\"pending\""),
-            "resolved-contract path must NOT mark the envelope as pending: {json}"
+            fpss_event_to_ws_json(&quote, Some(&unknown), "CONNECTED", StrikeFormat::Terminal)
+                .is_none(),
+            "a tick without a contract must not emit a frame"
         );
     }
 }

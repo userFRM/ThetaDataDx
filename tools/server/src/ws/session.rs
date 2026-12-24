@@ -1,13 +1,23 @@
 //! Per-connection WebSocket session: main loop and response helper.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::state::AppState;
 
 use super::subscribe;
+
+/// Between two `STATUS` messages, the first of which comes this long after the
+/// connection, as from the terminal, so that a client's first answer is not
+/// always behind one.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+
+/// How long a client may take to read the reply to its Close frame.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Main WebSocket connection handler.
 ///
@@ -19,11 +29,10 @@ use super::subscribe;
 /// 4. Client messages -> process subscription commands
 pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     // Beginning the session fires the close signal of any session that
-    // was already active — single-client semantics with replacement,
-    // matching the legacy terminal.
+    // was already active: one client at a time, the newest.
     let close_signal = state.begin_ws_session();
     let mut ws_rx: mpsc::Receiver<Arc<str>> = state.register_ws_client().await;
-    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
 
     tracing::debug!("WebSocket client connected");
 
@@ -87,7 +96,13 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
                         tracing::debug!(msg = %text, "WebSocket client message");
                         subscribe::handle_client_message(&state, &text, &mut socket).await;
                     }
-                    Some(Ok(Message::Close(_))) | None => {
+                    Some(Ok(Message::Close(_))) => {
+                        tracing::debug!("WebSocket client closed the connection");
+                        // The reply is queued and goes out with the next read.
+                        let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.recv()).await;
+                        break;
+                    }
+                    None => {
                         tracing::debug!("WebSocket client disconnected");
                         break;
                     }

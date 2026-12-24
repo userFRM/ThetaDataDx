@@ -87,6 +87,42 @@ pub(super) fn build_req_response(
     }
 }
 
+/// Read a client message, as JSON or as a Python dict literal. The terminal's
+/// reader takes both, and ThetaData's Python samples send `str(dict)`, with
+/// single quotes and `True`.
+fn read_message(text: &str) -> Option<sonic_rs::Value> {
+    sonic_rs::from_str(text)
+        .or_else(|_| sonic_rs::from_str(&python_dict_to_json(text)))
+        .ok()
+}
+
+/// `text`, a Python dict literal, with its strings and constants in JSON form.
+fn python_dict_to_json(text: &str) -> String {
+    let mut json = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                json.push('"');
+                while let Some(s) = chars.next().filter(|s| *s != c) {
+                    match s {
+                        // Python escapes a single quote, which JSON does not.
+                        '\\' => match chars.next() {
+                            Some('\'') => json.push('\''),
+                            escaped => json.extend(std::iter::once('\\').chain(escaped)),
+                        },
+                        '"' => json.push_str("\\\""),
+                        _ => json.push(s),
+                    }
+                }
+                json.push('"');
+            }
+            _ => json.push(c.to_ascii_lowercase()),
+        }
+    }
+    json
+}
+
 /// Parse and handle a client subscription command.
 pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: &mut WebSocket) {
     // Reject oversize Text frames BEFORE handing bytes to the JSON parser.
@@ -115,9 +151,9 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
         return;
     }
 
-    let obj: sonic_rs::Value = match sonic_rs::from_str(text) {
-        Ok(v) => v,
-        Err(_) => {
+    let obj = match read_message(text) {
+        Some(v) => v,
+        None => {
             tracing::warn!("invalid WebSocket JSON: {}", text);
             let resp = build_req_response(ReqResponse::Error, 0, None, state.fpss_status());
             send_response(socket, &resp, "invalid_json_reply").await;
@@ -662,6 +698,31 @@ fn subscription_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ThetaData's Python samples send `str(dict)`.
+    #[test]
+    fn a_python_dict_reads_like_the_same_json() {
+        for (python, json) in [
+            (
+                "{'msg_type': 'STREAM', 'sec_type': 'OPTION', 'req_type': 'TRADE', 'add': True, \
+                 'id': 0, 'contract': {'root': 'SPXW', 'expiration': '20240315', \
+                 'strike': '4800000', 'right': 'C'}}",
+                r#"{"msg_type": "STREAM", "sec_type": "OPTION", "req_type": "TRADE", "add": true,
+                    "id": 0, "contract": {"root": "SPXW", "expiration": "20240315",
+                    "strike": "4800000", "right": "C"}}"#,
+            ),
+            // Python writes a string that holds a single quote in double
+            // quotes, and one that holds both kinds with an escape.
+            (
+                r#"{'add': False, 'a': "O'X", 'b': 'say "T"', 'c': 'O\'X "T"', 'd': 'x\\'}"#,
+                r#"{"add": false, "a": "O'X", "b": "say \"T\"", "c": "O'X \"T\"", "d": "x\\"}"#,
+            ),
+        ] {
+            let read = read_message(python).expect("the dict reads");
+            assert_eq!(read, read_message(json).expect("the JSON reads"));
+        }
+        assert!(read_message("{'msg_type': 'STREAM'").is_none());
+    }
 
     // -----------------------------------------------------------------------
     //  strike 1/10-cent integer -> wire thousandths (verbatim)

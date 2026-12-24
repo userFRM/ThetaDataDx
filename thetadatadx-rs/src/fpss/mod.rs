@@ -1335,12 +1335,17 @@ impl StreamingClient {
                         message: format!("FPSS server rejected login: {reason:?}"),
                     });
                 }
-                // A throttled login is the documented rate-limit error, so a
-                // caller backs off instead of redialling into the throttle.
-                let kind = if reason == RemoveReason::TooManyRequests {
-                    crate::error::StreamErrorKind::TooManyRequests
-                } else {
-                    crate::error::StreamErrorKind::Disconnected
+                let kind = match reason {
+                    // A throttled login is the documented rate-limit error, so
+                    // a caller backs off instead of redialling into the
+                    // throttle.
+                    RemoveReason::TooManyRequests => crate::error::StreamErrorKind::TooManyRequests,
+                    // A restarting server takes no login yet, unlike one that
+                    // refuses the account.
+                    RemoveReason::ServerRestarting => {
+                        crate::error::StreamErrorKind::ConnectionRefused
+                    }
+                    _ => crate::error::StreamErrorKind::Disconnected,
                 };
                 return Err(Error::Stream {
                     kind,

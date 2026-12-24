@@ -83,8 +83,8 @@ Mirrored 1:1 from the JVM terminal: unauthenticated `GET`, bare `text/plain` bod
 | Method | Route | Description |
 |---|---|---|
 | `GET` | `/v3/terminal/shutdown` | Kills the server process; returns the plain text `OK`. |
-| `GET` | `/v3/terminal/fpss/status` | Streaming-channel health: `CONNECTED` / `DISCONNECTED`. |
-| `GET` | `/v3/terminal/mdds/status` | Market-data-channel health: `CONNECTED` / `DISCONNECTED`. |
+| `GET` | `/v3/terminal/fpss/status` | Streaming-channel health: `CONNECTED`, `UNVERIFIED`, `DISCONNECTED`, or `ERROR`. |
+| `GET` | `/v3/terminal/mdds/status` | `CONNECTED`: the server starts only once it has signed in to the market-data service, and this route does not follow a later outage. |
 
 ## Concurrency behavior
 

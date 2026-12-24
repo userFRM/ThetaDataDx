@@ -109,9 +109,9 @@ impl FpssStatus {
 ///
 /// Single-client semantics with REPLACEMENT: when a new client connects,
 /// the previous session's `Notify` fires and that session closes its
-/// socket, matching the legacy terminal, which drops the existing client
-/// to let the new one in. A plain `Mutex` (never held across `.await`) is
-/// sufficient; the critical sections are pointer swaps.
+/// socket. The terminal also serves the newest client alone, but leaves the
+/// one before it connected without data. A plain `Mutex` (never held across
+/// `.await`) is sufficient; the critical sections are pointer swaps.
 #[derive(Default)]
 struct WsSessionSlot(std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>);
 
