@@ -345,12 +345,21 @@ pub fn decode_frame(
                 // only `Contract::clone` (and therefore the only
                 // `String::clone` of `contract.symbol`) happens here —
                 // at most once per contract_id per session.
-                let arc_contract: Arc<Contract> = Arc::new(contract);
-                // Insert into thread-local cache (zero-lock hot-path lookups).
-                // Downstream consumers that need an id->contract map build
-                // it from the `ContractAssigned` event stream — the SDK no
-                // longer holds wire-internal `contract_id` state.
-                local_contracts.insert(id, Arc::clone(&arc_contract));
+                // An id sent again with the contract it holds keeps that Arc,
+                // so a consumer that keys on it goes on.
+                let arc_contract = match local_contracts.get(&id) {
+                    Some(held) if **held == contract => Arc::clone(held),
+                    _ => {
+                        let arc_contract = Arc::new(contract);
+                        // Insert into thread-local cache (zero-lock hot-path
+                        // lookups). Downstream consumers that need an
+                        // id->contract map build it from the
+                        // `ContractAssigned` event stream — the SDK no longer
+                        // holds wire-internal `contract_id` state.
+                        local_contracts.insert(id, Arc::clone(&arc_contract));
+                        arc_contract
+                    }
+                };
                 Some(FpssEventInternal::Control(
                     StreamControl::ContractAssigned {
                         id,
@@ -1389,6 +1398,27 @@ mod tests {
                 );
             }
             other => panic!("expected Data(Quote), got {other:?}"),
+        }
+
+        // The same contract sent again for the id keeps the allocation;
+        // another contract replaces it.
+        for (contract, same) in [
+            (expected_contract, true),
+            (ProtoContract::stock("MSFT"), false),
+        ] {
+            let mut payload = 777i32.to_be_bytes().to_vec();
+            payload.extend_from_slice(&contract.to_bytes());
+            decode_frame(
+                StreamMsgType::Contract,
+                &payload,
+                0,
+                &authenticated,
+                &mut local_contracts,
+                &shutdown,
+                &mut delta_state,
+            );
+            assert_eq!(*local_contracts[&777], contract);
+            assert_eq!(Arc::ptr_eq(&assigned_arc, &local_contracts[&777]), same);
         }
     }
 

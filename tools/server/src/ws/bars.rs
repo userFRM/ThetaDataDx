@@ -12,7 +12,8 @@ use thetadatadx::{Price, SecType};
 /// trade's condition, and sends the bar ahead of the trade.
 ///
 /// Keyed by the address of the contract: the stream allocates one per contract
-/// assignment, and the bar kept here holds it, so no other can take its place.
+/// and id, however often it is assigned, and the bar kept here holds it, so no
+/// other can take its place.
 #[derive(Default)]
 pub(super) struct Bars(HashMap<usize, Bar>);
 
