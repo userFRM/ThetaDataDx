@@ -155,8 +155,8 @@ impl ChannelPool {
     /// keep working unchanged.
     ///
     /// Picks the channel with the fewest in-flight streams, of
-    /// equals one that is connected, breaking ties via the
-    /// round-robin cursor. This avoids the
+    /// equals one the pool has already opened, breaking ties via
+    /// the round-robin cursor. This avoids the
     /// head-of-line blocking that strict round-robin would create
     /// when one channel is slow / saturated (e.g. holding a long
     /// server-streaming response) and the others still have h2
@@ -200,7 +200,7 @@ impl ChannelPool {
             let (channel, best_count) = (0..len)
                 .map(|offset| &self.inner.channels[cursor.wrapping_add(offset) % len])
                 .map(|channel| (channel, channel.in_flight_count()))
-                .min_by_key(|(channel, count)| (*count, !channel.is_live()))
+                .min_by_key(|(channel, count)| (*count, !channel.is_dialled()))
                 .expect("a pool holds at least one channel");
             match channel.try_reserve_in_flight(best_count) {
                 Ok(token) => {

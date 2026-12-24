@@ -434,7 +434,7 @@ impl Channel {
         };
         let transport = Transport::new(connector, tuning, connect_timeout);
         transport
-            .dial()
+            .sender()
             .await
             .map_err(|e| classify_connect_error(host, port, &*e))?;
         Ok(Self {
@@ -481,10 +481,10 @@ impl Channel {
         }
     }
 
-    /// Whether the channel has a connection a request could use without
-    /// dialling.
-    pub(crate) fn is_live(&self) -> bool {
-        self.transport.live_sender().is_some()
+    /// Whether a dial of the channel has finished, successful or not. Until
+    /// then a request would wait for its first connection.
+    pub(crate) fn is_dialled(&self) -> bool {
+        lock(&self.transport.shared.dialled).completed > 0
     }
 
     /// Per-frame decode ceiling honoured by every RPC dispatched on

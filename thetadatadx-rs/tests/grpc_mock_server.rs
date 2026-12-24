@@ -1226,29 +1226,24 @@ async fn channel_pool_distributes_across_members() {
     drop(leases);
 }
 
-/// Run one request through the pool and return the index of the member
-/// that served it.
-async fn serving_member(pool: &ChannelPool) -> Result<usize, ChannelError> {
-    let lease = pool.next();
-    let stream = lease
+/// Run one request through the pool.
+async fn request(pool: &ChannelPool) -> Result<(), ChannelError> {
+    let stream = pool
+        .next()
         .server_streaming::<DataValueList, ResponseData>(
             "/BetaEndpoints.BetaThetaTerminal/GetStockListSymbols",
             empty_request(),
         )
         .await?;
-    collect(stream).await?;
-    Ok((0..pool.len())
-        .find(|&idx| Arc::ptr_eq(pool.member_for_test(idx), lease.channel()))
-        .expect("picked channel exists in pool"))
+    collect(stream).await.map(drop)
 }
 
-/// Requests sent one after another go round the pool, so a retry leaves a
-/// connection that is open but does not serve, and none sits unused until the
-/// network forgets it. A member whose connection has ended is passed over
-/// while others are connected: nothing listens behind member 0 any more, so
-/// a pick that landed there would fail.
+/// Requests sent one after another go round the pool, whatever the state of
+/// its connections: a retry leaves a connection that is open but does not
+/// serve, and none sits unused until the network forgets it. A member whose
+/// connection has ended keeps its turn, and dials again when it comes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn channel_pool_goes_round_its_connected_members() {
+async fn channel_pool_goes_round_its_members() {
     let mut mocks = Vec::new();
     let mut channels = Vec::new();
     for _ in 0..4 {
@@ -1261,28 +1256,13 @@ async fn channel_pool_goes_round_its_connected_members() {
     }
     let pool = ChannelPool::from_channels(channels);
 
-    let mut served = [0usize; 4];
+    // Member 3 is the only one left with a connection.
+    mocks.drain(..3);
+    let mut served = 0;
     for _ in 0..8 {
-        served[serving_member(&pool).await.expect("rpc completes ok")] += 1;
+        served += usize::from(request(&pool).await.is_ok());
     }
-    assert_eq!(served, [2; 4]);
-
-    drop(mocks.remove(0));
-    // Requests can still reach member 0 until the client has seen its
-    // connection close.
-    let whole_round_served = async {
-        'rounds: loop {
-            for _ in 0..8 {
-                if serving_member(&pool).await.is_err() {
-                    continue 'rounds;
-                }
-            }
-            break;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), whole_round_served)
-        .await
-        .expect("connected members must take over from the ended connection");
+    assert_eq!(served, 2, "every member must get its turn");
 }
 
 /// A market-data server for a whole client: it takes any number of
@@ -1373,8 +1353,8 @@ async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
     let send = |requests: usize| {
         join_all((0..requests).map(|_| client.stock_list_symbols().into_future()))
     };
-    // The second of these picks the channel the pool is dialling.
-    for response in send(2).await {
+    // One of these picks the channel the pool is dialling.
+    for response in send(POOL).await {
         response.expect("a request sent straight after connect");
     }
     let all_open = accepted.wait_for(|&opened| opened > POOL);
@@ -1386,6 +1366,9 @@ async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
     for response in send(POOL).await {
         response.expect("a request on every channel");
     }
+    // A channel dialled twice would open its second connection with the next
+    // slots of the connection budget, one every 250 ms.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(
         *accepted.borrow(),
         1 + POOL,
