@@ -139,6 +139,12 @@ use self::protocol::{Contract, SubscriptionKind, build_login_payload, build_subs
 /// later) instead of blocking the ping thread.
 pub(in crate::fpss) const CMD_CHANNEL_CAPACITY: usize = 16_384;
 
+/// Most events [`StreamingClient::for_each_scoped`] takes from the ring at
+/// once. The ring frees the slots of a batch only when the whole batch has been
+/// delivered, so taking all of a backlog would leave a burst no room until its
+/// last event is through.
+const DRAIN_LIMIT: u64 = 4_096;
+
 /// Pause between attempts while a subscribe or unsubscribe waits for room in
 /// the command channel: well under the I/O thread's read slice (10 ms at the
 /// least), so a waiting call resumes soon after the I/O thread makes room.
@@ -2025,7 +2031,12 @@ impl StreamingClient {
     /// rather than blocking on the non-reentrant staging mutex, so a
     /// misuse fails fast instead of hard-hanging. The normal single-threaded
     /// drain always acquires uncontended and is unaffected.
-    pub fn poll_batch(&self, mut on_event: impl FnMut(&StreamEvent)) -> PollOutcome {
+    pub fn poll_batch(&self, on_event: impl FnMut(&StreamEvent)) -> PollOutcome {
+        self.poll_up_to(u64::MAX, on_event)
+    }
+
+    /// [`Self::poll_batch`], taking at most `limit` events from the ring.
+    fn poll_up_to(&self, limit: u64, mut on_event: impl FnMut(&StreamEvent)) -> PollOutcome {
         // `try_lock`, not `lock`: the staging mutex is non-reentrant, so a
         // user `on_event` callback that re-enters a drain method on this
         // client (or a second thread draining concurrently) would hard-hang
@@ -2078,7 +2089,7 @@ impl StreamingClient {
             }
         }
 
-        let outcome = match state.poller.poll() {
+        let outcome = match state.poller.take(limit) {
             Ok(mut batch) => {
                 // Count every slot this drain releases, including
                 // internal-only events that `as_public` filters out —
@@ -2135,8 +2146,9 @@ impl StreamingClient {
     /// Block the calling thread, draining events through `on_event`
     /// until the ring shuts down.
     ///
-    /// Each available batch is drained in order; on a momentarily empty
-    /// ring the loop applies a three-phase wait (spin, then `yield_now`,
+    /// Available events are drained in order, in batches of at most 4,096 so a
+    /// long backlog frees ring slots as it is worked through; on a momentarily
+    /// empty ring the loop applies a three-phase wait (spin, then `yield_now`,
     /// then a `spin_loop` hint). Keeps an active stream low-latency and
     /// yields to other runnable threads on a quiet stream, but does
     /// NOT park — the loop stays runnable rather than idling at zero
@@ -2167,11 +2179,11 @@ impl StreamingClient {
     ///
     /// Identical to [`Self::for_each`] except the work of draining one
     /// batch — every per-event `on_event` call for the events available
-    /// at that instant — is executed inside `scope`, while the inter-batch
-    /// wait on a momentarily empty ring runs OUTSIDE it. This lets a
-    /// consumer acquire a resource once per batch rather than once per
-    /// event without changing the one-call-per-event delivery contract:
-    /// `on_event` still fires exactly once per event.
+    /// at that instant, up to 4,096 of them — is executed inside `scope`,
+    /// while the inter-batch wait on a momentarily empty ring runs OUTSIDE
+    /// it. This lets a consumer acquire a resource once per batch rather
+    /// than once per event without changing the one-call-per-event delivery
+    /// contract: `on_event` still fires exactly once per event.
     ///
     /// The canonical use is a language binding that must hold an
     /// interpreter lock (e.g. the CPython GIL) to call into user code.
@@ -2210,7 +2222,7 @@ impl StreamingClient {
             // Drain one batch inside the caller's scope. `on_event` fires
             // once per event, exactly as in `for_each`; the scope only
             // brackets the batch, it does not change delivery cardinality.
-            let outcome = scope(&mut || self.poll_batch(&mut on_event));
+            let outcome = scope(&mut || self.poll_up_to(DRAIN_LIMIT, &mut on_event));
             match outcome {
                 // Return the terminal outcome so the caller can tell a clean
                 // shutdown from an I/O-thread fault (`Failed`).
@@ -4343,6 +4355,40 @@ mod ring_occupancy_tests {
         let outcome = client.poll_batch(|_event| {});
         assert_eq!(outcome, PollOutcome::Drained(64));
         assert_eq!(client.ring_occupancy(), 0);
+    }
+
+    /// `for_each` frees the slots of a backlog while it is still working
+    /// through it, so an event published near its end is kept rather than
+    /// dropped. `poll_batch` still delivers everything available in one call.
+    #[test]
+    fn a_publish_late_in_a_backlog_finds_room() {
+        let ring_size = 2 * usize::try_from(super::DRAIN_LIMIT).unwrap();
+        let (client, mut producer) = StreamingClient::for_ring_occupancy_test(ring_size);
+        for _ in 0..ring_size {
+            assert!(publish_one(&mut producer));
+        }
+        assert_eq!(client.poll_batch(|_| {}), PollOutcome::Drained(ring_size));
+
+        for _ in 0..ring_size {
+            assert!(publish_one(&mut producer));
+        }
+        let mut producer = Some(producer);
+        let mut delivered = 0usize;
+        let mut kept = false;
+        let outcome = client.for_each(|_event| {
+            delivered += 1;
+            if delivered == ring_size {
+                // Dropped after the publish, which ends the drain.
+                let mut last = producer.take().expect("taken once");
+                kept = publish_one(&mut last);
+            }
+        });
+        assert_eq!(outcome, PollOutcome::Shutdown);
+        assert!(
+            kept,
+            "the backlog must have freed slots before its last event"
+        );
+        assert_eq!(delivered, ring_size + 1);
     }
 
     /// Consumed progress is recorded at batch granularity: a single
