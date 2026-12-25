@@ -120,6 +120,8 @@ pub struct MarketDataClient {
     options_tier: Option<SubscriptionTier>,
     indices_tier: Option<SubscriptionTier>,
     interest_rate_tier: Option<SubscriptionTier>,
+    /// When the account was created, as the auth response writes it.
+    account_created: Option<String>,
 }
 
 // ── Infrastructure (not generated — these are session/transport methods, not ThetaData endpoints) ──
@@ -249,6 +251,7 @@ impl MarketDataClient {
             options_tier,
             indices_tier,
             interest_rate_tier,
+            account_created: auth_resp.user.and_then(|u| u.created),
         })
     }
 
@@ -439,6 +442,14 @@ impl MarketDataClient {
         self.interest_rate_tier
     }
 
+    /// When the account was created, an ISO 8601 timestamp, or `None` when the
+    /// auth response does not say. The local server picks its JSON shape by it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn account_created(&self) -> Option<&str> {
+        self.account_created.as_deref()
+    }
+
     /// Test-only constructor that bypasses the Nexus auth handshake.
     ///
     /// Gated behind the private `__test-helpers` feature flag so the
@@ -479,6 +490,7 @@ impl MarketDataClient {
             options_tier: None,
             indices_tier: None,
             interest_rate_tier: None,
+            account_created: None,
         }
     }
 }
@@ -682,6 +694,7 @@ mod pool_size_tests {
                 indices_subscription: None,
                 interest_rate_subscription: None,
                 additional_concurrent_requests: None,
+                created: None,
             }),
             session_created: None,
         }

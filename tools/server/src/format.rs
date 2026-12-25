@@ -192,7 +192,7 @@ impl Layout {
         let option_tick =
             ep.rest_path.contains("/option/") && !ep.rest_path.contains("/option/list/");
         let (keys, keys_after_timestamp): (&'static [Column], bool) = if option_tick {
-            // Option rows lead with the contract, except on the four
+            // Option rows lead with the contract, except on the five
             // snapshots the terminal writes timestamp first.
             let timestamp_first = matches!(
                 ep.name,
@@ -200,6 +200,7 @@ impl Layout {
                     | "option_snapshot_market_value"
                     | "option_snapshot_open_interest"
                     | "option_snapshot_quote"
+                    | "option_snapshot_trade"
             );
             (&CONTRACT, timestamp_first)
         } else if snapshot {
@@ -255,9 +256,9 @@ impl Layout {
                 &[&TIMESTAMP, &BAR, &[price("vwap")]],
                 &["timestamp", "open"],
             ),
-            // A stock or index snapshot trade is the last trade's summary,
-            // not the whole execution record.
-            ReturnType::TradeTicks if snapshot && !option_tick => (
+            // A snapshot trade is the last trade's summary, not the whole
+            // execution record.
+            ReturnType::TradeTicks if snapshot => (
                 &[
                     &TIMESTAMP,
                     &[

@@ -32,8 +32,9 @@ Add `format=` to any route:
 | `format` | Content type | Shape |
 |---|---|---|
 | `csv` (default) | `text/csv` | RFC 4180 with a header row. |
-| `json` / `json_new` | `application/json` | The envelope below. |
-| `json_legacy` | `application/json` | One array per column, keyed by column name. |
+| `json` | `application/json` | The envelope below. For an account created before 31 October 2025 it is the `json_legacy` shape, as in the terminal. |
+| `json_new` | `application/json` | The envelope below, for every account. |
+| `json_legacy` | `application/json` | One array per column, keyed by column name, for every account. |
 | `ndjson` / `jsonl` | `application/x-ndjson` | One JSON object per row, newline-delimited. |
 | `html` | `text/html` | A browser-viewable `<table>`, served inline. |
 
@@ -88,4 +89,4 @@ Mirrored 1:1 from the JVM terminal: unauthenticated `GET`, bare `text/plain` bod
 
 ## Concurrency behavior
 
-Bursts queue, they don't fail. The HTTP edge admits up to 256 simultaneous requests; beyond that they queue and are served in order, and a client that disconnects or times out frees its place immediately. Genuine upstream exhaustion surfaces as `503` with `Retry-After`.
+Bursts queue, they don't fail. The HTTP edge admits up to 256 simultaneous requests; beyond that they queue and are served in order, and a client that disconnects or times out frees its place immediately. Genuine upstream exhaustion surfaces as `503` with `Retry-After`, a market-data service that cannot be reached as `503`, and one that does not answer in time as `504`.

@@ -285,6 +285,11 @@ pub(crate) fn build_endpoint_args(
 /// hammer loop.
 const UPSTREAM_EXHAUSTED_RETRY_AFTER_SECS: u64 = 1;
 
+/// The terminal's words for a market-data service that cannot be reached, or
+/// that took too long, when the service sent none of its own.
+const UPSTREAM_UNAVAILABLE: &str = "MDDS upstream unavailable";
+const UPSTREAM_TIMEOUT: &str = "MDDS upstream timeout";
+
 pub(crate) fn endpoint_error_response(ep: &EndpointMeta, error: EndpointError) -> Response {
     // v3 error bodies are the HTTP status plus a plain-text description (no
     // JSON envelope), so every arm here returns `plain_error_response`.
@@ -338,27 +343,47 @@ pub(crate) fn endpoint_error_response(ep: &EndpointMeta, error: EndpointError) -
         // Any other upstream status is answered the way the vendor terminal
         // answers it: with the HTTP status the service attached in its
         // `http_status_code` trailer (for example its no-data status for a
-        // query with no rows), falling back to 500 when there is none, and
-        // with the service's description as the body.
+        // query with no rows), and with the service's description as the body.
+        // Without a status, a service that is unreachable or too slow is 503
+        // or 504, which a client may retry, and anything else 500.
         EndpointError::Server(thetadatadx::Error::Grpc {
             kind,
             message,
             http_status_code,
             ..
         }) => {
+            let (fallback, description) = match kind {
+                thetadatadx::GrpcStatusKind::Unavailable => {
+                    (StatusCode::SERVICE_UNAVAILABLE, UPSTREAM_UNAVAILABLE)
+                }
+                thetadatadx::GrpcStatusKind::DeadlineExceeded => {
+                    (StatusCode::GATEWAY_TIMEOUT, UPSTREAM_TIMEOUT)
+                }
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, ""),
+            };
             let status = http_status_code
                 .and_then(|code| StatusCode::from_u16(code).ok())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                .unwrap_or(fallback);
+            let message = if message.is_empty() {
+                description
+            } else {
+                &message
+            };
             if status.is_server_error() {
                 tracing::warn!(endpoint = ep.name, %kind, %status, error = %message, "request failed");
             } else {
                 tracing::debug!(endpoint = ep.name, %kind, %status, error = %message, "request rejected upstream");
             }
-            plain_error_response(status, &message)
+            plain_error_response(status, message)
         }
         EndpointError::Server(error) => {
             tracing::warn!(endpoint = ep.name, error = %error, "request failed");
-            plain_error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
+            let status = match &error {
+                thetadatadx::Error::Transport { .. } => StatusCode::SERVICE_UNAVAILABLE,
+                thetadatadx::Error::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            plain_error_response(status, &error.to_string())
         }
     }
 }
@@ -396,20 +421,35 @@ pub(crate) enum ResponseFormat {
     Html,
 }
 
+/// 31 October 2025, midnight in New York.
+const JSON_CUTOVER: time::OffsetDateTime = time::macros::datetime!(2025-10-31 04:00 UTC);
+
+/// Whether the account is one the terminal still answers in the legacy JSON
+/// shape. One whose creation date is not known is not.
+fn predates_json_cutover(account_created: Option<&str>) -> bool {
+    use time::format_description::well_known::Rfc3339;
+    account_created
+        .and_then(|created| time::OffsetDateTime::parse(created, &Rfc3339).ok())
+        .is_some_and(|created| created < JSON_CUTOVER)
+}
+
 /// Parse the `format` query parameter. Absent means CSV — the v3 spec
 /// defaults `format` to `csv` on every path (the vendor terminal's
 /// `ResultsFormat.fromString` returns `CSV` for an absent / blank value).
+///
+/// `account_created` decides what `json` means, as it does in the terminal: an
+/// account created before [`JSON_CUTOVER`] gets the one-array-per-column shape.
 pub(crate) fn parse_response_format(
     params: &HashMap<String, String>,
+    account_created: Option<&str>,
 ) -> Result<ResponseFormat, EndpointError> {
     let Some(raw) = params.get("format") else {
         return Ok(ResponseFormat::Csv);
     };
     match raw.to_ascii_lowercase().as_str() {
-        // `json_new` is the vendor's name for the current JSON shape and
-        // routes to the same serialiser `json` does; `json_legacy` is the
-        // column-oriented shape it still serves to accounts opened before
-        // the cutover.
+        "json" if predates_json_cutover(account_created) => Ok(ResponseFormat::JsonLegacy),
+        // `json_new` and `json_legacy` are the vendor's names for the two
+        // shapes, whatever the account.
         "json" | "json_new" => Ok(ResponseFormat::Json),
         "json_legacy" => Ok(ResponseFormat::JsonLegacy),
         "csv" => Ok(ResponseFormat::Csv),
@@ -554,7 +594,7 @@ where
         Err(error) => return endpoint_error_response(ep, error),
     };
 
-    let response_format = match parse_response_format(params) {
+    let response_format = match parse_response_format(params, client.as_ref().account_created()) {
         Ok(f) => f,
         Err(error) => return endpoint_error_response(ep, error),
     };
@@ -1158,7 +1198,7 @@ mod tests {
     fn response_format_defaults_to_csv_and_parses_known_values() {
         // v3 defaults `format` to `csv` when the param is absent.
         assert_eq!(
-            parse_response_format(&HashMap::new()).unwrap(),
+            parse_response_format(&HashMap::new(), None).unwrap(),
             ResponseFormat::Csv
         );
         for (raw, expected) in [
@@ -1181,7 +1221,35 @@ mod tests {
             ("HTML", ResponseFormat::Html),
         ] {
             let params = string_params(&[("format", raw)]);
-            assert_eq!(parse_response_format(&params).unwrap(), expected, "{raw}");
+            assert_eq!(
+                parse_response_format(&params, None).unwrap(),
+                expected,
+                "{raw}"
+            );
+        }
+        // `json` alone depends on when the account was created.
+        for (format, created, expected) in [
+            (
+                "json",
+                "2025-10-31T03:59:59.999999Z",
+                ResponseFormat::JsonLegacy,
+            ),
+            (
+                "json",
+                "2025-10-30T23:59:59-04:00",
+                ResponseFormat::JsonLegacy,
+            ),
+            ("json", "2025-10-31T04:00:00Z", ResponseFormat::Json),
+            ("json", "yesterday", ResponseFormat::Json),
+            ("json_new", "2024-01-01T00:00:00Z", ResponseFormat::Json),
+            ("csv", "2024-01-01T00:00:00Z", ResponseFormat::Csv),
+        ] {
+            let params = string_params(&[("format", format)]);
+            assert_eq!(
+                parse_response_format(&params, Some(created)).unwrap(),
+                expected,
+                "{format} {created}"
+            );
         }
     }
 
@@ -1192,7 +1260,7 @@ mod tests {
     fn response_format_rejects_unknown_values() {
         for bad in ["parquet", "arrow", "xml", "nd-json"] {
             let params = string_params(&[("format", bad)]);
-            let err = parse_response_format(&params).expect_err(bad);
+            let err = parse_response_format(&params, None).expect_err(bad);
             match err {
                 EndpointError::InvalidParams(msg) => {
                     assert!(msg.contains(bad), "message echoes the value: {msg}");
@@ -1310,8 +1378,8 @@ mod tests {
     /// Every other gRPC status is answered with the HTTP status the service
     /// attached in its `http_status_code` trailer, as the terminal does, and
     /// with the service's description verbatim as the body. Without a usable
-    /// trailer the answer is 500. Only the capacity condition is
-    /// retry-hinted.
+    /// trailer an unreachable or slow service is 503 or 504 and anything else
+    /// 500. Only the capacity condition is retry-hinted.
     #[tokio::test]
     async fn grpc_faults_answer_with_the_upstream_http_status() {
         use thetadatadx::GrpcStatusKind;
@@ -1320,6 +1388,9 @@ mod tests {
             (GrpcStatusKind::InvalidArgument, Some(400), 400),
             (GrpcStatusKind::Internal, None, 500),
             (GrpcStatusKind::PermissionDenied, Some(0), 500),
+            (GrpcStatusKind::Unavailable, None, 503),
+            (GrpcStatusKind::Unavailable, Some(500), 500),
+            (GrpcStatusKind::DeadlineExceeded, None, 504),
         ] {
             let resp = endpoint_error_response(
                 any_endpoint(),

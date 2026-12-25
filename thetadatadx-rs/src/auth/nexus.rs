@@ -271,6 +271,8 @@ pub struct AuthUser {
     /// Concurrent requests the account may run on top of its tier's.
     #[serde(default)]
     pub additional_concurrent_requests: Option<i32>,
+    /// ISO 8601 timestamp of the account's creation.
+    pub created: Option<String>,
 }
 
 impl std::fmt::Debug for AuthUser {
@@ -288,6 +290,7 @@ impl std::fmt::Debug for AuthUser {
                 "additional_concurrent_requests",
                 &self.additional_concurrent_requests,
             )
+            .field("created", &self.created)
             .finish()
     }
 }
@@ -972,6 +975,7 @@ mod tests {
                 indices_subscription: None,
                 interest_rate_subscription: None,
                 additional_concurrent_requests: None,
+                created: None,
             }),
             session_created: None,
         };
@@ -1000,6 +1004,7 @@ mod tests {
             indices_subscription: None,
             interest_rate_subscription: None,
             additional_concurrent_requests: None,
+            created: None,
         };
         let dbg = format!("{user:?}");
         assert!(
@@ -1068,6 +1073,7 @@ mod tests {
                 indices_subscription: None,
                 interest_rate_subscription: None,
                 additional_concurrent_requests: None,
+                created: None,
             };
             // Must not panic and must fall back to Free=1.
             assert_eq!(
@@ -1091,6 +1097,7 @@ mod tests {
                 indices_subscription: None,
                 interest_rate_subscription: None,
                 additional_concurrent_requests: None,
+                created: None,
             };
             assert_eq!(
                 user.max_concurrent_requests(),
@@ -1113,6 +1120,7 @@ mod tests {
             indices_subscription: Some(1),
             interest_rate_subscription: None,
             additional_concurrent_requests: None,
+            created: None,
         };
         assert_eq!(user.max_concurrent_requests(), 8);
     }
@@ -1132,6 +1140,7 @@ mod tests {
             indices_subscription: Some(99), // out of range — must be dropped
             interest_rate_subscription: None,
             additional_concurrent_requests: None,
+            created: None,
         };
         assert_eq!(
             user.max_concurrent_requests(),

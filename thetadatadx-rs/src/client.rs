@@ -3543,6 +3543,7 @@ mod tests {
             indices_subscription: Some(1),
             interest_rate_subscription: Some(0),
             additional_concurrent_requests: None,
+            created: None,
         };
         // The four fields fold independently through `from_wire`.
         assert_eq!(

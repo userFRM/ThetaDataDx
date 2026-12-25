@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A quiet live connection is dropped after 30 seconds instead of 10.** The terminal has raised its limit, and a pause between the two cost a reconnect. A link that has died without notice is therefore noticed later: set `streaming_timeout_ms` to a smaller value if you prefer that.
 - **Accounts with additional concurrent requests use them.** ThetaData reports the number at login and the terminal adds it to the tier's, but the SDK and the local server ran at the tier's width unless `max_concurrent_requests` was set by hand.
 - **Python: a batch reader collected on the ping thread no longer raises "Resource deadlock avoided".**
+- **The local server's `option/snapshot/trade` has the terminal's columns.** It wrote five columns ThetaData does not send for this route (`ext_condition1` to `ext_condition4` and `exchange`), always empty, and put the contract ahead of the timestamp. It now writes the terminal's nine, timestamp first: a CSV reader that goes by position must be changed.
+- **`format=json` on the local server follows the age of the account, as the terminal's does.** ThetaData still answers accounts created before 31 October 2025 with one array per column, but the local server sent every account the newer shape, so a client written for the terminal could not read it. Ask for `json_new` or `json_legacy` to choose the shape yourself.
+- **The local server answers 503 when ThetaData cannot be reached and 504 when it does not answer in time.** Both were 500, which clients that retry on a temporary failure do not retry.
 
 ## [0.11.0] - 2026-12-01
 
