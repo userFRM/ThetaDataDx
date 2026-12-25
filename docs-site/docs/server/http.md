@@ -63,13 +63,13 @@ The CSV and NDJSON forms carry the contract columns inline on every row instead.
 
 Each price is written at the precision the vendor sent it with, in every format, as the terminal writes it: a strike reads `570.000` and a greek `0.5800`.
 
-Each response is written as its rows arrive from the vendor, as the terminal writes it. A response that ends within 8 KiB is sent whole, with its `Content-Length`; a longer one is sent with chunked transfer encoding from the moment it outgrows that, so its first rows leave before its last arrive and server memory stays flat at any response size. `json_legacy` is one array per column, so no column is complete before the last row arrives, and it is held whole until then. A failure after a response has begun aborts the transfer, so a truncated response cannot pass for a complete one.
+Each response is written as its rows arrive from the vendor, as the terminal writes it. A response that ends within 8 KiB is sent whole, with its `Content-Length`; a longer one is sent with chunked transfer encoding from the moment it outgrows that, so its first rows leave before its last arrive and server memory stays flat at any response size. `json_legacy`, and `json` for an account created before 31 October 2025, is one array per column, so no column is complete before the last row arrives, and it is held whole until then. A failure after a response has begun aborts the transfer, so a truncated response cannot pass for a complete one.
 
 A failed request is answered with an HTTP status and a plain-text description; see [server errors](/articles/error-codes#server-errors).
 
 ## Flat files
 
-The `/v3/{option,stock,index}/flat_file/{dataset}` routes answer the way the terminal does: the file's columns under the terminal's names, text and prices quoted in CSV, each chunk written as it arrives so the first bytes leave at once and server memory stays flat at any file size. They take the same `format` values as every other route; `json_legacy`, one array per column, is the exception to flat memory, since no column is complete before the last row arrives:
+The `/v3/{option,stock,index}/flat_file/{dataset}` routes answer the way the terminal does: the file's columns under the terminal's names, text and prices quoted in CSV, each chunk written as it arrives so the first bytes leave at once and server memory stays flat at any file size. They take the same `format` values as every other route; `json_legacy`, one array per column and what `json` gives an account created before 31 October 2025, is the exception to flat memory, since no column is complete before the last row arrives:
 
 ```bash
 curl 'http://127.0.0.1:25503/v3/option/flat_file/trade_quote?date=20261021&format=csv' -o trade_quotes.csv

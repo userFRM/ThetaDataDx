@@ -382,6 +382,25 @@ pub(in crate::fpss) fn dec_active<T: Hash + Eq + Clone>(
     }
 }
 
+/// Ends the wait for the rest of a frame once the client is shutting down: the
+/// frame reader itself retries until its stall timeout.
+struct UntilShutdown<'a, R> {
+    reader: &'a mut R,
+    shutdown: &'a AtomicBool,
+}
+
+impl<R: std::io::Read> std::io::Read for UntilShutdown<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf).map_err(|e| {
+            if framing::is_transient_read(&e) && self.shutdown.load(Ordering::Relaxed) {
+                std::io::ErrorKind::ConnectionAborted.into()
+            } else {
+                e
+            }
+        })
+    }
+}
+
 /// Discard every queued outbound `WriteFrame` (a stale subscribe or ping) from
 /// the command channel without writing it. Returns `true` if a `Shutdown` (or a
 /// disconnected sender) was seen — in which case `shutdown` is set so the caller
@@ -974,8 +993,13 @@ where
                 }
 
                 // --- Phase 1: Try to read a frame (short blocking read) ---
-                match read_frame_into_with_stall_timeout(&mut reader, &mut frame_buf, read_timeout)
+                let mut frames = UntilShutdown {
+                    reader: &mut reader,
+                    shutdown: &shutdown,
+                };
+                match read_frame_into_with_stall_timeout(&mut frames, &mut frame_buf, read_timeout)
                 {
+                    Err(_) if shutdown.load(Ordering::Relaxed) => break 'session,
                     Ok(FrameRead::SkippedUnknown) => {
                         // An unknown-code frame was consumed to stay aligned.
                         // Don't advance `last_frame_at` (an unknown frame is not

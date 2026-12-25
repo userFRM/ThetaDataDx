@@ -379,8 +379,16 @@ pub(crate) fn endpoint_error_response(ep: &EndpointMeta, error: EndpointError) -
         EndpointError::Server(error) => {
             tracing::warn!(endpoint = ep.name, error = %error, "request failed");
             let status = match &error {
-                thetadatadx::Error::Transport { .. } => StatusCode::SERVICE_UNAVAILABLE,
-                thetadatadx::Error::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+                thetadatadx::Error::Transport { .. }
+                | thetadatadx::Error::Auth {
+                    kind: thetadatadx::AuthErrorKind::NetworkError,
+                    ..
+                } => StatusCode::SERVICE_UNAVAILABLE,
+                thetadatadx::Error::Timeout { .. }
+                | thetadatadx::Error::Auth {
+                    kind: thetadatadx::AuthErrorKind::Timeout,
+                    ..
+                } => StatusCode::GATEWAY_TIMEOUT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
             plain_error_response(status, &error.to_string())

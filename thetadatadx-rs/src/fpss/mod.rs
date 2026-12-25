@@ -947,8 +947,8 @@ pub struct StreamingClient {
     /// backpressure decision race-free.
     cmd_tx: Mutex<std_mpsc::SyncSender<IoCommand>>,
     /// How long a subscribe or unsubscribe waits for room in a full command
-    /// channel: the read timeout, past which an I/O thread that has taken no
-    /// commands has also read nothing and declared the session dead.
+    /// channel: as long as a handshake or a login may keep the I/O thread from
+    /// taking any.
     command_queue_wait: Duration,
     /// Handle to the I/O thread (blocking TLS read + write drain).
     io_handle: Option<JoinHandle<()>>,
@@ -5074,7 +5074,7 @@ mod command_queue_tests {
 
 #[cfg(test)]
 mod live_session_tests {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::time::Duration;
@@ -5099,8 +5099,8 @@ mod live_session_tests {
         nibbles.chunks(2).map(|n| n[0] << 4 | n[1]).collect()
     }
 
-    /// Logs a client in, sends it the frames and closes.
-    fn serve(listener: &TcpListener, frames: &[(StreamMsgType, Vec<u8>)]) {
+    /// Takes a client and logs it in.
+    fn log_in(listener: &TcpListener) -> StreamOwned<ServerConnection, TcpStream> {
         let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![CERT.into()], PrivateKeyDer::Pkcs8(KEY.into()))
@@ -5113,6 +5113,12 @@ mod live_session_tests {
             .read_exact(&mut vec![0; usize::from(header[0])])
             .unwrap();
         write_raw_frame(&mut stream, StreamMsgType::Metadata, b"STOCK.PRO").unwrap();
+        stream
+    }
+
+    /// Logs a client in, sends it the frames and closes.
+    fn serve(listener: &TcpListener, frames: &[(StreamMsgType, Vec<u8>)]) {
+        let mut stream = log_in(listener);
         for (code, payload) in frames {
             write_raw_frame(&mut stream, *code, payload).unwrap();
         }
@@ -5242,6 +5248,31 @@ mod live_session_tests {
             for _ in 0..=CMD_CHANNEL_CAPACITY {
                 client.subscribe(Contract::stock("MSFT").trade()).unwrap();
             }
+            assert!(started.elapsed() < Duration::from_secs(5));
+        });
+    }
+
+    #[test]
+    fn a_client_closes_at_once_in_the_middle_of_a_frame() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            let (closed, until_closed) = std_mpsc::channel::<()>();
+            let listener = &listener;
+            scope.spawn(move || {
+                let mut stream = log_in(listener);
+                // Two of the four bytes the frame announces.
+                stream
+                    .write_all(&[4, StreamMsgType::Ping as u8, 0, 0])
+                    .unwrap();
+                let _ = until_closed.recv();
+            });
+            let client = connect(socket, ReconnectPolicy::Manual);
+            std::thread::sleep(Duration::from_millis(200));
+            let started = std::time::Instant::now();
+            drop(client);
+            drop(closed);
             assert!(started.elapsed() < Duration::from_secs(5));
         });
     }
