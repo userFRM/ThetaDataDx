@@ -906,6 +906,7 @@ where
     // dead. Slice-count accounting drifted (each slice is "roughly"
     // `io_read_slice` long, plus scheduling), so the deadline now
     // holds regardless of the configured slice size.
+    let step_timeout = super::protocol::step_timeout(read_timeout);
     let read_timeout_ms_total = u64::try_from(read_timeout.as_millis()).unwrap_or(u64::MAX);
     let mut current_host = host_index(
         &hosts,
@@ -1490,20 +1491,24 @@ where
         // `shutdown()` raised mid-cooldown wakes the thread within
         // ~100 ms instead of parking it for a full rate-limited
         // 130 s+ delay.
-        sleep_until_or_shutdown(delay, &shutdown);
-
-        if shutdown.load(Ordering::Relaxed) {
-            break 'session;
-        }
-
-        // Discard commands queued against the dead session BEFORE
-        // dialling the new one: stale heartbeats would land on a
-        // fresh peer as a meaningless inbound burst, and stale
-        // subscribe frames would duplicate the paced replay below
-        // (the subscription sets are the source of truth for replay).
-        // `Shutdown` is the one command that must survive the drain.
-        if drain_stale_queued_writes(&cmd_rx, &shutdown) {
-            break 'session;
+        //
+        // Commands queued against the dead session are discarded all
+        // along: stale heartbeats would land on a fresh peer as a
+        // meaningless inbound burst, stale subscribe frames would
+        // duplicate the paced replay below (the subscription sets are
+        // the source of truth for replay), and a full queue would block
+        // the callers that go on changing those sets. `Shutdown` is the
+        // one command that must survive.
+        let dial_at = Instant::now() + delay;
+        loop {
+            if drain_stale_queued_writes(&cmd_rx, &shutdown) || shutdown.load(Ordering::Relaxed) {
+                break 'session;
+            }
+            let left = dial_at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            sleep_until_or_shutdown(left.min(Duration::from_millis(100)), &shutdown);
         }
 
         // --- Attempt new TLS connection and re-authenticate ---
@@ -1516,15 +1521,13 @@ where
                 .iter()
                 .map(|(host, port)| (host.as_str(), *port))
                 .collect();
-            // The write timeout shares the read timeout's budget: both
-            // bound a single unacknowledged transport operation during the
-            // reconnect window, so the re-auth write cannot wedge the I/O
-            // thread against a peer that has stopped draining its socket.
+            // Bounded, so the re-auth write cannot wedge the I/O thread
+            // against a peer that has stopped draining its socket.
             connection::connect_to_servers(
                 &ordered,
                 connect_timeout,
-                read_timeout,
-                read_timeout,
+                step_timeout,
+                step_timeout,
                 keepalive,
                 &shutdown,
             )
@@ -1582,7 +1585,7 @@ where
         let login_result = match wait_for_login(
             &mut new_stream,
             &mut reconnect_pending_control,
-            read_timeout,
+            step_timeout,
             Some(&shutdown),
         ) {
             Ok(r) => r,

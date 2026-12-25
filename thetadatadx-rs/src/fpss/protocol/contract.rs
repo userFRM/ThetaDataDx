@@ -253,36 +253,6 @@ impl Contract {
             .map(|c| if c { Right::Call } else { Right::Put })
     }
 
-    /// Build an unresolved-contract sentinel for a given wire contract id.
-    ///
-    /// The sentinel is emitted for tick events that arrive before the
-    /// matching `ContractAssigned` control frame has been processed.
-    /// `sec_type` is [`SecType::Unknown`] so downstream code can detect
-    /// the sentinel via the enum variant rather than a symbol-prefix match.
-    /// The `symbol` carries the decimal wire id under the `__pending:`
-    /// prefix for diagnostic correlation.
-    ///
-    /// `Contract` is `#[non_exhaustive]`, so this is the only way an
-    /// out-of-crate caller (e.g. the WS bridge's tests) can build the
-    /// sentinel to feed a formatter under test.
-    #[must_use]
-    pub fn pending(contract_id: i32) -> Self {
-        use crate::tdbe::types::enums::SecType;
-        Self {
-            symbol: Arc::from(
-                format!(
-                    "{}{contract_id}",
-                    crate::fpss::UNRESOLVED_CONTRACT_SYMBOL_PREFIX
-                )
-                .as_str(),
-            ),
-            sec_type: SecType::Unknown,
-            expiration: None,
-            is_call: None,
-            strike_thousandths: None,
-        }
-    }
-
     /// Synthetic marker used by `reconnect_streaming` to represent a failed
     /// full-type subscription inside [`crate::Error::PartialReconnect::failed`].
     ///

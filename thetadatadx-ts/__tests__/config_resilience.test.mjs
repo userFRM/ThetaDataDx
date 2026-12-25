@@ -66,7 +66,7 @@ test("reconnect callback registration switches policy", () => {
 
 test("streaming transport defaults and round-trip", () => {
   const cfg = Config.production();
-  assert.equal(cfg.streamingTimeoutMs, 10_000n);
+  assert.equal(cfg.streamingTimeoutMs, 30_000n);
   assert.equal(cfg.streamingConnectTimeoutMs, 2_000n);
   assert.equal(cfg.streamingPingIntervalMs, 100n);
   assert.equal(cfg.streamingRingSize, 524_288n);

@@ -76,12 +76,12 @@ void thetadatadx_config_set_reconnect_replay_pace_ms(ThetaDataDxConfig* config, 
 int32_t thetadatadx_config_get_reconnect_replay_pace_ms(const ThetaDataDxConfig* config, uint64_t* out);
 
 /** Set the streaming read timeout (ms): the no-frames deadline after which the streaming session is declared dead and reconnects. Validated to `[100, 60_000]` at connect.
- * Default `10_000`.
+ * Default `30_000`.
  */
 void thetadatadx_config_set_streaming_timeout_ms(ThetaDataDxConfig* config, uint64_t v);
 
 /** Current `streaming.timeout_ms` value.
- * Default `10_000`.
+ * Default `30_000`.
  *
  * Writes the value into `*out`. Returns `0` on success, `-1` if either pointer is null.
  */
@@ -346,13 +346,13 @@ int32_t thetadatadx_config_get_shard_concurrency(const ThetaDataDxConfig* config
 
 /** Set the number of concurrent in-flight market-data requests: the size of the gRPC channel pool and of the request semaphore that admits requests onto it, resolved at connect time.
  *
- * Unset, the default, the pool is sized to the account's subscription tier from the auth response (Free 1 / Value 2 / Standard 4 / Pro 8). Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side, so an account boosted above its base tier sets the boosted value and runs that wide. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.
+ * Unset, the default, the pool is sized to the account's allowance from the auth response: its subscription tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus any additional requests it carries. Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.
  *
  * `has_value = false` unsets the value and ignores `n`. Returns `0` on success, `-1` if `config` is null.
  */
 int32_t thetadatadx_config_set_max_concurrent_requests(ThetaDataDxConfig* config, bool has_value, uint32_t n);
 
-/** Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's subscription tier at connect time.
+/** Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's allowance at connect time.
  *
  * Writes whether a value is set into `*out_has_value`, and the value, or `0` when unset, into `*out_n`. Returns `0` on success, `-1` if any pointer is null.
  */

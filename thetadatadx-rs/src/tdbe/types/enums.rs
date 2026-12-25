@@ -23,13 +23,9 @@ macro_rules! all_variants {
 
 /// Security type identifier.
 ///
-/// `Unknown` is a sentinel for contracts whose shape has not yet been resolved.
-/// The FPSS decoder uses it for the empty-contract placeholder that flows on
-/// data events arriving before their `ContractAssigned` frame — downstream
-/// consumers can pattern-match `sec_type == SecType::Unknown` instead of
-/// relying on `contract.symbol.is_empty()`. `Unknown` has no wire-protocol
-/// representation: [`SecType::from_code`] never returns it, and it is not
-/// serialized in subscribe payloads.
+/// `Unknown` has no wire representation: [`SecType::from_code`] never returns
+/// it, and a subscribe payload never carries it. It names a code from a
+/// binding that is none of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum SecType {
