@@ -28,9 +28,9 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.6.2",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.12",
     "apache-arrow": "21.2.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "optionalDependencies": {
     "thetadatadx-ts-darwin-arm64": "0.11.0",
