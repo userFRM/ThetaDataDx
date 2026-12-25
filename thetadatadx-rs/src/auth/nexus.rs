@@ -237,9 +237,9 @@ impl std::fmt::Debug for AuthResponse {
 /// The Nexus API returns per-asset subscription tiers encoded as integers:
 /// FREE=0, VALUE=1, STANDARD=2, PROFESSIONAL=3. Concurrency is account-wide,
 /// not per asset class: [`AuthUser::max_concurrent_requests`] takes the
-/// highest tier across asset classes and reports that tier's base allowance
-/// of `2^tier` concurrent market-data requests, matching the vendor's
-/// account-wide-by-highest-tier rule. It seeds the default channel-pool
+/// highest tier across asset classes and reports that tier's `2^tier`
+/// concurrent market-data requests plus the account's additional ones, as the
+/// terminal does. It seeds the default channel-pool
 /// size; `market_data.max_concurrent_requests` overrides it, and the server
 /// enforces the account's real allowance.
 ///
@@ -268,6 +268,9 @@ pub struct AuthUser {
     /// Interest-rate subscription tier (integer: 0=FREE, 1=VALUE, 2=STANDARD, 3=PRO).
     #[serde(default)]
     pub interest_rate_subscription: Option<i32>,
+    /// Concurrent requests the account may run on top of its tier's.
+    #[serde(default)]
+    pub additional_concurrent_requests: Option<i32>,
 }
 
 impl std::fmt::Debug for AuthUser {
@@ -281,18 +284,21 @@ impl std::fmt::Debug for AuthUser {
                 "interest_rate_subscription",
                 &self.interest_rate_subscription,
             )
+            .field(
+                "additional_concurrent_requests",
+                &self.additional_concurrent_requests,
+            )
             .finish()
     }
 }
 
 impl AuthUser {
-    /// The account's base concurrent-request allowance from its subscription
-    /// tier — the default channel-pool size when
-    /// `market_data.max_concurrent_requests` is unset. Not a client-side
-    /// cap: the server enforces the account's real allowance, which a boost
-    /// can raise past this value.
+    /// The account's concurrent-request allowance, the default channel-pool
+    /// size when `market_data.max_concurrent_requests` is unset. Not a
+    /// client-side cap: the server enforces the account's real allowance.
     ///
-    /// Returns `2^tier` where the tier is the highest across all asset classes:
+    /// Returns [`Self::additional_concurrent_requests`] plus `2^tier`, where the
+    /// tier is the highest across all asset classes:
     /// - FREE = 0 -> 1 concurrent request
     /// - VALUE = 1 -> 2 concurrent requests
     /// - STANDARD = 2 -> 4 concurrent requests
@@ -322,7 +328,7 @@ impl AuthUser {
         .filter_map(SubscriptionTier::from_wire)
         .max_by_key(|tier| tier.max_concurrent_requests());
 
-        best.map_or_else(
+        let base = best.map_or_else(
             || {
                 tracing::warn!(
                     "Nexus auth reported no recognized subscription tier; \
@@ -331,7 +337,9 @@ impl AuthUser {
                 SubscriptionTier::Free.max_concurrent_requests()
             },
             |tier| tier.max_concurrent_requests(),
-        )
+        );
+        let additional = self.additional_concurrent_requests.unwrap_or(0);
+        base + usize::try_from(additional).unwrap_or(0)
     }
 }
 
@@ -963,6 +971,7 @@ mod tests {
                 options_subscription: Some(2),
                 indices_subscription: None,
                 interest_rate_subscription: None,
+                additional_concurrent_requests: None,
             }),
             session_created: None,
         };
@@ -990,6 +999,7 @@ mod tests {
             options_subscription: None,
             indices_subscription: None,
             interest_rate_subscription: None,
+            additional_concurrent_requests: None,
         };
         let dbg = format!("{user:?}");
         assert!(
@@ -1057,6 +1067,7 @@ mod tests {
                 options_subscription: None,
                 indices_subscription: None,
                 interest_rate_subscription: None,
+                additional_concurrent_requests: None,
             };
             // Must not panic and must fall back to Free=1.
             assert_eq!(
@@ -1079,6 +1090,7 @@ mod tests {
                 options_subscription: None,
                 indices_subscription: None,
                 interest_rate_subscription: None,
+                additional_concurrent_requests: None,
             };
             assert_eq!(
                 user.max_concurrent_requests(),
@@ -1100,6 +1112,7 @@ mod tests {
             options_subscription: Some(3),
             indices_subscription: Some(1),
             interest_rate_subscription: None,
+            additional_concurrent_requests: None,
         };
         assert_eq!(user.max_concurrent_requests(), 8);
     }
@@ -1118,6 +1131,7 @@ mod tests {
             options_subscription: Some(3), // Pro — must win
             indices_subscription: Some(99), // out of range — must be dropped
             interest_rate_subscription: None,
+            additional_concurrent_requests: None,
         };
         assert_eq!(
             user.max_concurrent_requests(),

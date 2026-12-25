@@ -105,7 +105,7 @@ pub struct MarketDataClient {
     /// Semaphore limiting concurrent in-flight gRPC requests.
     ///
     /// Sized like the channel pool: `market_data.max_concurrent_requests`
-    /// when set, else the account's tier allowance from the auth
+    /// when set, else the account's allowance from the auth
     /// response (see `effective_pool_size`). The server enforces the
     /// account's real concurrent-request allowance; a client that fires
     /// past it sees `ResourceExhausted`, which the retry shell backs off
@@ -487,13 +487,12 @@ impl MarketDataClient {
 ///
 /// - `max_concurrent_requests = Some(n)` uses `n` verbatim. There is no
 ///   client-side cap: the server enforces the account's real allowance,
-///   so an account boosted above its base tier (e.g. 32 concurrent)
-///   sets 32 and actually runs 32 wide. A pool sized past the allowance
+///   so 32 actually runs 32 wide. A pool sized past the allowance
 ///   is safe — the excess requests surface as `ResourceExhausted`,
 ///   which the retry shell backs off and replays.
-/// - `None` (the default) sizes the pool to the account's subscription
-///   tier from the auth response — the tier's base allowance (Free 1 /
-///   Value 2 / Standard 4 / Pro 8).
+/// - `None` (the default) sizes the pool to the account's allowance from the
+///   auth response: its tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus
+///   the additional requests it carries.
 /// - No tier on the auth response either (anonymous channel, dev
 ///   harness) → `DEFAULT_POOL_SIZE`.
 ///
@@ -682,6 +681,7 @@ mod pool_size_tests {
                 options_subscription: None,
                 indices_subscription: None,
                 interest_rate_subscription: None,
+                additional_concurrent_requests: None,
             }),
             session_created: None,
         }
@@ -696,6 +696,12 @@ mod pool_size_tests {
         let config = DirectConfig::production_defaults();
         for (sub_byte, expected) in [(0, 1), (1, 2), (2, 4), (3, 8)] {
             let auth = auth_with_tier(Some(sub_byte));
+            assert_eq!(effective_pool_size(&config, &auth), expected);
+        }
+        // An account's additional requests come on top of its tier's.
+        for (additional, expected) in [(5, 13), (0, 8), (-1, 8)] {
+            let mut auth = auth_with_tier(Some(3));
+            auth.user.as_mut().unwrap().additional_concurrent_requests = Some(additional);
             assert_eq!(effective_pool_size(&config, &auth), expected);
         }
     }
