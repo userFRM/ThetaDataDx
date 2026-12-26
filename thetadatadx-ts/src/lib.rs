@@ -988,7 +988,7 @@ pub(crate) const STREAMING_CALLBACK_BATCH: usize = 1_024;
 /// before the consumer is made to wait.
 ///
 /// This queue is the second buffer on the delivery path. The first is the
-/// streaming event ring (the `streamingRingSize` setting, 131072 slots by
+/// streaming event ring (the `streamingRingSize` setting, 524288 slots by
 /// default), drained by the consumer thread; the consumer hands the drained
 /// events to the callback queue here, and the registered JS function runs
 /// later on the Node main thread. A bound is required for the `Blocking` call mode to
@@ -1003,9 +1003,9 @@ pub(crate) const STREAMING_CALLBACK_BATCH: usize = 1_024;
 ///
 /// The consumer hands over a partial array only while the queue is empty
 /// (see `batched_delivery`), so every queued array but the oldest is full and
-/// the queue holds about half the default ring size in events: a healthy
-/// callback has ample headroom before the consumer ever waits, while a wedged
-/// callback can pin at most about 65,536 in-flight events.
+/// the queue holds about 65,536 events: a healthy callback has ample headroom
+/// before the consumer ever waits, while a wedged callback can pin at most
+/// that many in-flight events.
 pub(crate) const STREAMING_CALLBACK_QUEUE_DEPTH: usize = 65_536 / STREAMING_CALLBACK_BATCH;
 
 /// `ThreadsafeFunction` that owns a JS callback reference and routes

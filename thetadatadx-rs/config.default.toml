@@ -95,7 +95,7 @@ reconnect_wait_rate_limited = 130000
 # Event ring buffer size # VOCAB-OK: internal config knob (events). Must be a power of two and
 # >= 64. Larger rings absorb more burst traffic but use more memory.
 # Increase if stream events are being dropped (see `dropped_event_count`).
-ring_size = 131072
+ring_size = 524288
 
 # CPU core to pin the streaming consumer thread to. -1 (default) leaves
 # it unpinned; set a core index to reduce scheduler jitter on a busy box.

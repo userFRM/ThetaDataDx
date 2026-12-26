@@ -200,8 +200,8 @@ export declare class Config {
    * Set the streaming event ring buffer size (slots). Must be a power of
    * two from `64` to `2^24`; invalid values are rejected immediately. The slot count
    * is a pointer-width value in the core, so it marshals as a `BigInt`
-   * like the other wide streaming knobs: `setStreamingRingSize(BigInt(131072))`.
-   * Default `131_072`.
+   * like the other wide streaming knobs: `setStreamingRingSize(BigInt(524288))`.
+   * Default `524_288`.
    */
   setStreamingRingSize(n: bigint): void
   /**
@@ -385,7 +385,7 @@ export declare class Config {
   get streamingKeepaliveRetries(): number
   /**
    * Current `streaming.ring_size` value.
-   * Default `131_072n`.
+   * Default `524_288n`.
    */
   get streamingRingSize(): bigint
   /**
@@ -6079,7 +6079,7 @@ export interface OhlcTickWithColumns {
   symbols?: Array<string>
 }
 
-/** Streaming OHLCVC bar. */
+/** Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted. */
 export interface Ohlcvc {
   contract: Contract
   msOfDay: number

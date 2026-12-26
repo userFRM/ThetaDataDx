@@ -159,8 +159,9 @@ type SavedSubscriptions = (
     )>,
 );
 
-/// Drain budget of the reconnect barrier and of `*_free`.
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Drain budget of the reconnect barrier and of `*_free`: time for a callback
+/// of up to about 38 us to work through a full default event ring.
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl ThetaDataDxStreamHandle {
     fn new(service: Arc<thetadatadx::StreamService>) -> Self {
@@ -308,7 +309,7 @@ impl ThetaDataDxStreamHandle {
         // `ctx` when the new consumer starts firing on a different thread.
         if !stream.await_drain(DRAIN_TIMEOUT) {
             set_error(
-                "reconnect drain barrier timed out after 5s — previous \
+                "reconnect drain barrier timed out after 20s — previous \
                  callback is still in flight; refusing to bind the new \
                  session to the same ctx",
             );
@@ -707,7 +708,7 @@ pub unsafe extern "C" fn thetadatadx_client_connect_from_file(
 /// It MUST remain valid until ONE of the following barriers completes:
 ///
 /// - `thetadatadx_client_free` returns. `_free` calls `stop_streaming`
-///   internally and polls the post-stop drain barrier with a 5-second
+///   internally and polls the post-stop drain barrier with a 20-second
 ///   timeout, so on a non-overrun return the previous Disruptor
 ///   consumer has finished firing the callback. In the
 ///   timeout-overrun path (rare; emits a `tracing::error!`) the
@@ -1390,7 +1391,7 @@ pub unsafe extern "C" fn thetadatadx_client_panic_count(handle: *const ThetaData
 /// block the very thread the helper is waiting on and the call would
 /// always return `0` after `timeout_ms` elapses.
 ///
-/// `timeout_ms` is the maximum time to wait. A `5000` (5 s) value is
+/// `timeout_ms` is the maximum time to wait. A `20000` (20 s) value is
 /// generous for typical drain times (single-digit milliseconds);
 /// production callers should pick a value larger than the worst-case
 /// in-flight callback latency they tolerate.
@@ -1418,7 +1419,7 @@ pub unsafe extern "C" fn thetadatadx_client_await_drain(
 ///
 /// Returns only after the streaming consumer thread has finished firing
 /// the registered callback. Internally calls `stop_streaming` and then
-/// awaits the post-stop drain barrier (a 5-second internal timeout); on
+/// awaits the post-stop drain barrier (a 20-second internal timeout); on
 /// timeout, emits a `tracing::error!` and proceeds with destruction. In
 /// the timeout-overrun path the previous Disruptor consumer may still be
 /// firing the user callback, so `ctx` MUST remain valid past return.
@@ -1436,7 +1437,7 @@ pub unsafe extern "C" fn thetadatadx_client_await_drain(
 /// callback runs on the dispatcher thread; `_free` waits for that
 /// thread to exit before destroying the handle. Issuing `_free` from
 /// inside the callback means the dispatcher cannot exit while
-/// `_free` is waiting on it. The 5-second drain budget elapses,
+/// `_free` is waiting on it. The 20-second drain budget elapses,
 /// `_free` logs the overrun and proceeds to destruction; control
 /// then returns into the user callback which is now operating
 /// against freed memory. Drive `_free` from a separate thread.
@@ -1684,7 +1685,7 @@ pub unsafe extern "C" fn thetadatadx_streaming_unsubscribe(
 /// Reconnect the streaming client, re-subscribing all previous subscriptions.
 ///
 /// Same contract as `thetadatadx_client_reconnect`: requires a live session
-/// started by `thetadatadx_streaming_set_callback`, waits up to 5 s for the
+/// started by `thetadatadx_streaming_set_callback`, waits up to 20 s for the
 /// previous session's callback to finish before binding the new session to
 /// the same `ctx`, and replays the saved subscriptions. A retry after a failed
 /// reconnect replays the subscriptions the failed attempt saved. After
@@ -1898,7 +1899,7 @@ pub unsafe extern "C" fn thetadatadx_streaming_await_drain(
 /// Free a streaming handle.
 ///
 /// Same contract as `thetadatadx_client_free`: stops streaming if it is
-/// live, then waits up to 5 s for the consumer thread to finish firing the
+/// live, then waits up to 20 s for the consumer thread to finish firing the
 /// registered callback, so `ctx` is safe to free on return. On a drain
 /// timeout it emits a `tracing::error!` and proceeds, and `ctx` MUST then
 /// remain valid past return.

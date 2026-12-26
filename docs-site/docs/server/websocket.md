@@ -44,7 +44,7 @@ Option contracts carry the four-tuple. By default the `strike` is the terminal's
 
 ## Event messages
 
-Events arrive as JSON with a `header.type` of `QUOTE`, `TRADE`, or `OHLC`, plus a `STATUS` heartbeat every second. `OHLC` bars ride the trade stream: the upstream sends one ahead of each trade on a contract you hold a trade subscription for. A contract has a single upstream trade subscription carrying both, so `req_type: OHLC` is another name for the contract's `TRADE` subscription rather than a separate one: `add: true` installs it, and `add: false` removes it, which also stops that contract's `TRADE` frames. An `OPEN_INTEREST` subscription is accepted, but open interest has no WebSocket frame: the data is delivered through the native SDK callbacks and the REST surface, not over this endpoint.
+Events arrive as JSON with a `header.type` of `QUOTE`, `TRADE`, or `OHLC`, plus a `STATUS` heartbeat every second. `OHLC` bars ride the trade stream: on a contract you hold a trade subscription for, the current bar comes ahead of each trade, with that trade counted. ThetaData sends the bar once per contract and every later trade is added to it here, as the terminal does. A trade that prints while the contract is not subscribed, after a `STOP` for example, is not in the bar. A contract has a single upstream trade subscription carrying both, so `req_type: OHLC` is another name for the contract's `TRADE` subscription rather than a separate one: `add: true` installs it, and `add: false` removes it, which also stops that contract's `TRADE` frames. An `OPEN_INTEREST` subscription is accepted, but open interest has no WebSocket frame: the data is delivered through the native SDK callbacks and the REST surface, not over this endpoint.
 
 ## Try it
 
@@ -57,5 +57,5 @@ websocat ws://127.0.0.1:25520/v1/events
 
 - **One client at a time.** A second connection takes over the stream; the first receives a Close frame (code 1000, reason `replaced by a new client connection`). Run one server instance per consumer for multi-client setups.
 - Text frames are capped at 4 KiB, far above any legitimate envelope.
-- Each connection has a per-client send buffer (default 4096 events). On a high-rate stream a slow consumer that fills the buffer starts dropping events; raise the buffer with the `THETADATADX_WS_CLIENT_CAPACITY` environment variable (trades memory for headroom). See [Environment variables](/server/#environment-variables).
+- Each connection has a per-client send buffer (default 262144 events). A trade stream sends two messages for each trade, its `OHLC` bar and the `TRADE`, and a full-trade stream sends quotes as well. On a high-rate stream a slow consumer that fills the buffer starts dropping events; raise the buffer with the `THETADATADX_WS_CLIENT_CAPACITY` environment variable (trades memory for headroom). See [Environment variables](/server/#environment-variables).
 - Programmatic consumers should prefer the [SDK streaming surface](/streaming/), which adds typed events, automatic reconnect, and drop monitoring.

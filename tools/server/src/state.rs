@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use thetadatadx::{Client, MarketDataClient};
 use tokio::sync::{RwLock, mpsc};
 
-/// Default per-client channel capacity. Matches the old `broadcast::channel(4096)`.
+/// Default per-client channel capacity.
 ///
-/// At ~10k events/sec peak (market open), 4096 gives ~400ms of headroom
-/// before a slow WebSocket consumer starts dropping events.  Each slot is
-/// an `Arc<str>` (~16 bytes), so 4096 slots cost ~64KB per client.
+/// A full-trade stream sends a quote, a bar and the trade for each print, and
+/// prints come in bursts, so a client needs room for a burst it reads later.
+/// Each slot is an `Arc<str>` (~16 bytes) and is allocated as the queue fills.
 ///
 /// An operator can override this with the `THETADATADX_WS_CLIENT_CAPACITY`
 /// env var (see [`ws_client_capacity`]) — a larger buffer trades memory for
 /// more headroom against a slow consumer on a high-rate stream.
-const WS_CLIENT_CAPACITY: usize = 4096;
+const WS_CLIENT_CAPACITY: usize = 262_144;
 
 /// Environment variable that overrides the per-client WS channel capacity.
 const ENV_WS_CLIENT_CAPACITY: &str = "THETADATADX_WS_CLIENT_CAPACITY";

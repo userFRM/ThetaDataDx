@@ -7,7 +7,7 @@ description: "Real-time trade stream for an option contract."
 
 # Option Trades
 
-Streams every trade print for one option contract. Each execution delivers a `Trade` event to the registered callback.
+Streams every trade print for one option contract. Each execution delivers a `Trade` event to the registered callback, with the contract's current `Ohlcvc` bar ahead of it.
 
 The snippets below assume a connected client with streaming started; see [Getting Started](/streaming/) for the connect-and-stream ladder.
 

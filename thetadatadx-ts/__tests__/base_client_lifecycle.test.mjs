@@ -7,7 +7,7 @@
 //     the two disposer symbols (patched on at require time);
 //   * the sync disposer routes through `close()`;
 //   * the async disposer on the unified client pairs `stopStreaming()` with
-//     `awaitDrain(5000)` and warns (never throws) on drain timeout;
+//     `awaitDrain(20000)` and warns (never throws) on drain timeout;
 //   * the async disposer on the market-data-only surface (no `.stream`) falls
 //     back to `close()`.
 //
@@ -74,7 +74,7 @@ describe('base-client lifecycle surface', () => {
     await mod.Client.prototype[Symbol.asyncDispose].call(fake);
     // Streaming surface present → drain first (stop + awaitDrain), THEN the
     // deterministic close() so the registered callback is released back to V8.
-    assert.deepEqual(calls, ['stopStreaming', ['awaitDrain', 5000], 'close']);
+    assert.deepEqual(calls, ['stopStreaming', ['awaitDrain', 20000], 'close']);
   });
 
   it('[Symbol.asyncDispose] warns (does not throw) when the drain times out', async () => {
@@ -95,7 +95,7 @@ describe('base-client lifecycle surface', () => {
     }
     assert.equal(warned.length, 1, 'exactly one warning on drain timeout');
     assert.match(warned[0], /drain timed out/);
-    assert.match(warned[0], /5000ms/);
+    assert.match(warned[0], /20000ms/);
   });
 
   it('[Symbol.asyncDispose] falls back to close() with no streaming surface', async () => {

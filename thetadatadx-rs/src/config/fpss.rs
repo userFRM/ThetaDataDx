@@ -238,7 +238,7 @@ pub struct StreamingConfig {
     /// ring occupancy. Validated to `[50, 1_000_000]` us: the `1_000_000`
     /// us (1 s) ceiling is a guardrail (it bounds worst-case latency to one
     /// second and keeps a park accidentally left on into active trading
-    /// from overrunning the default `131_072`-slot ring before the next
+    /// from overrunning the default `524_288`-slot ring before the next
     /// drain), not a recommendation — keep it at or below the ~100 ms ping
     /// cadence.
     pub park_interval_us: u64,
@@ -270,7 +270,7 @@ impl StreamingConfig {
                 ("nj-b.thetadata.us".to_string(), 20001),
             ],
             timeout_ms: 10_000,
-            ring_size: 131_072,
+            ring_size: 524_288,
             ping_interval_ms: 100,
             connect_timeout_ms: 2_000,
             io_read_slice_ms: 25,

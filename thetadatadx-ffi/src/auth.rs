@@ -545,7 +545,7 @@ pub unsafe extern "C" fn thetadatadx_config_get_reconnect_policy(
 /// Must be a power of two from `64` to `2^24`. Invalid values are rejected
 /// at the setter boundary: the config is left unchanged and the failure
 /// reason is written to thread-local storage retrievable via
-/// `thetadatadx_last_error()`. Default is `131_072`.
+/// `thetadatadx_last_error()`. Default is `524_288`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thetadatadx_config_set_streaming_ring_size(
     config: *mut ThetaDataDxConfig,
@@ -1897,7 +1897,7 @@ mod resilience_knob_tests {
                 super::thetadatadx_config_get_streaming_ring_size(cfg, &mut got_usize),
                 0
             );
-            assert_eq!(got_usize, 131_072);
+            assert_eq!(got_usize, 524_288);
             super::thetadatadx_config_set_streaming_ring_size(cfg, 4_096);
             assert_eq!(
                 super::thetadatadx_config_get_streaming_ring_size(cfg, &mut got_usize),

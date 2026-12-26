@@ -13,14 +13,14 @@ use super::format::fpss_event_to_ws_json;
 
 /// Bounded capacity for the event-dispatch-callback -> broadcast-task channel.
 ///
-/// Sized at 65_536 slots: large enough that the broadcast task's transient
-/// scheduling jitter never spills into a drop under normal load, small enough
-/// that an offline broadcast task can't accumulate unbounded heap. Each slot
-/// is `(StreamEvent, Option<Arc<Contract>>)` ~ a few hundred bytes after
-/// `StreamEvent`'s `Arc<str>` + `Arc<Contract>` refcount bumps, so the worst-
-/// case memory footprint is on the order of tens of MB — bounded, scrapeable,
-/// and recoverable.
-const FPSS_BROADCAST_CAPACITY: usize = 65_536;
+/// Sized at 524_288 slots, the default event ring: large enough to hold the
+/// opening second of the stock and option full-trade streams while the
+/// broadcast task serializes it, small enough that an offline broadcast task
+/// can't accumulate unbounded heap. Each slot is `(StreamEvent,
+/// Option<Arc<Contract>>)`, about a hundred bytes, allocated as the queue
+/// fills, so the worst-case memory footprint is on the order of tens of MB —
+/// bounded, scrapeable, and recoverable.
+const FPSS_BROADCAST_CAPACITY: usize = 524_288;
 
 /// Emit one rate-limited warning per `WARN_EVERY_N` drops so a sustained
 /// back-pressure event leaves a visible trail in the logs without flooding

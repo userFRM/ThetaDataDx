@@ -1,6 +1,7 @@
 //! Per-connection WebSocket session: main loop and response helper.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use tokio::sync::mpsc;
@@ -9,38 +10,55 @@ use crate::state::AppState;
 
 use super::subscribe;
 
-/// Main WebSocket connection handler.
-///
-/// Multiplexes four event sources in `tokio::select!`:
-/// 1. Session close signal (a newer client replaced this session)
-///    -> send a Close frame and exit
-/// 2. Heartbeat tick (1s) -> send STATUS
-/// 3. Per-client mpsc events -> forward to client (zero-copy `Arc<str>`)
-/// 4. Client messages -> process subscription commands
+/// How long a replaced client may take to read its Close frame.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Main WebSocket connection handler: serves the client until it leaves or a
+/// newer one takes the session over.
 pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     // Beginning the session fires the close signal of any session that
     // was already active — single-client semantics with replacement,
     // matching the legacy terminal.
     let close_signal = state.begin_ws_session();
     let mut ws_rx: mpsc::Receiver<Arc<str>> = state.register_ws_client().await;
-    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(1));
-
     tracing::debug!("WebSocket client connected");
 
+    // The signal also ends a write to a client that has stopped reading.
+    let replaced = tokio::select! {
+        biased;
+        _ = close_signal.notified() => true,
+        () = serve(&mut socket, &state, &mut ws_rx) => false,
+    };
+    // Release the unread events and our entry in the client list first: a
+    // replaced client is owed only its Close frame, which may take a while.
+    drop(ws_rx);
+    state.cleanup_ws_clients().await;
+    if replaced {
+        tracing::info!("WebSocket session replaced by a new client; closing");
+        // Best-effort Close frame so the displaced client learns
+        // WHY instead of seeing a bare TCP reset.
+        let frame = axum::extract::ws::CloseFrame {
+            code: axum::extract::ws::close_code::NORMAL,
+            reason: "replaced by a new client connection".into(),
+        };
+        let close = socket.send(Message::Close(Some(frame)));
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, close).await;
+    }
+
+    // Clears the active-session slot only if this session still owns it —
+    // a replaced session exiting late must not evict its replacement.
+    state.end_ws_session(&close_signal);
+    tracing::debug!("WebSocket connection closed");
+}
+
+/// Multiplexes three event sources in `tokio::select!`:
+/// 1. Heartbeat tick (1s) -> send STATUS
+/// 2. Per-client mpsc events -> forward to client (zero-copy `Arc<str>`)
+/// 3. Client messages -> process subscription commands
+async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Receiver<Arc<str>>) {
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            _ = close_signal.notified() => {
-                tracing::info!("WebSocket session replaced by a new client; closing");
-                // Best-effort Close frame so the displaced client learns
-                // WHY instead of seeing a bare TCP reset.
-                let frame = axum::extract::ws::CloseFrame {
-                    code: axum::extract::ws::close_code::NORMAL,
-                    reason: "replaced by a new client connection".into(),
-                };
-                let _ = socket.send(Message::Close(Some(frame))).await;
-                break;
-            }
-
             _ = heartbeat.tick() => {
                 let status = state.fpss_status();
                 let msg = sonic_rs::json!({
@@ -85,7 +103,7 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         tracing::debug!(msg = %text, "WebSocket client message");
-                        subscribe::handle_client_message(&state, &text, &mut socket).await;
+                        subscribe::handle_client_message(state, &text, socket).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         tracing::debug!("WebSocket client disconnected");
@@ -100,15 +118,6 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
             }
         }
     }
-
-    // Close the receiver so the sender side sees is_closed() = true.
-    ws_rx.close();
-    // Clean up our entry from the client list.
-    state.cleanup_ws_clients().await;
-    // Clears the active-session slot only if this session still owns it —
-    // a replaced session exiting late must not evict its replacement.
-    state.end_ws_session(&close_signal);
-    tracing::debug!("WebSocket connection closed");
 }
 
 /// Serialize a response envelope and send it to the client.

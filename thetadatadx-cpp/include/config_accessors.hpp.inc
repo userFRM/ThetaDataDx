@@ -209,7 +209,7 @@
     }
 
     /// Current `streaming.ring_size` value.
-    /// Default `131_072`.
+    /// Default `524_288`.
     ///
     /// Returns `0` on a null handle.
     std::size_t get_streaming_ring_size() const {

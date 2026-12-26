@@ -119,7 +119,14 @@ pub enum StreamData {
         /// Wall-clock nanoseconds since UNIX epoch, captured at frame decode time.
         received_at_ns: u64,
     },
-    /// Decoded OHLCVC bar (code 24).
+    /// The contract's current OHLCVC bar.
+    ///
+    /// The vendor sends one per contract and session (code 24), ahead of the
+    /// contract's first trade and with that trade counted. Every later trade is
+    /// added to it, as the terminal does, and the bar is delivered ahead of the
+    /// trade, so a trade stream carries one more event per trade. Prices keep
+    /// the precision of the vendor's bar: in a bar of cents, a trade at 206.425
+    /// closes at 206.42.
     ///
     /// `volume` and `count` are `i64` to avoid overflow on high-volume symbols.
     Ohlcvc {
@@ -129,7 +136,8 @@ pub enum StreamData {
         /// when the matching `ContractAssigned` frame has not yet
         /// arrived.
         contract: Arc<Contract>,
-        /// Milliseconds since midnight Eastern Time at the bar's open.
+        /// Milliseconds since midnight Eastern Time of the last trade added to
+        /// the bar. A contract's first bar has the vendor's own stamp.
         ms_of_day: i32,
         /// Opening price of the bar.
         open: f64,

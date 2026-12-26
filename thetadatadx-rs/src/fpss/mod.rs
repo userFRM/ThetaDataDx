@@ -30,6 +30,7 @@
 //! ```
 
 pub(crate) mod affinity;
+mod bar;
 #[cfg(feature = "arrow")]
 pub mod batch_reader;
 #[cfg(feature = "arrow")]
@@ -569,9 +570,8 @@ impl<'a> StreamingClientBuilder<'a> {
 
     /// Event ring buffer size (events). Must be a power of two.
     ///
-    /// Default `131_072`. Each slot stores one event (96 bytes on the
-    /// current 64-bit layout, validated by `assert_layout_compat`), so
-    /// `131_072 × 96 ≈ 12 MiB` per client plus refcounted `Arc<Contract>`
+    /// Default `524_288`. Each slot stores one event (88 bytes on 64-bit
+    /// targets), so `524_288 × 88 = 44 MiB` per client plus refcounted `Arc<Contract>`
     /// storage on top. Tune down (e.g. `16_384`) for a smaller per-client
     /// footprint, or up for more overflow headroom on bursty load — a
     /// larger ring absorbs longer consumer stalls before events drop.
@@ -4949,6 +4949,147 @@ mod command_queue_tests {
             io.join().unwrap(),
             CMD_CHANNEL_CAPACITY + 1_000,
             "every frame reaches the I/O thread"
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_session_tests {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use rustls::{
+        ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    };
+
+    use super::*;
+    use crate::fpss::framing::write_raw_frame;
+
+    const CERT: &[u8] = include_bytes!("../../tests/fixtures/loopback_cert.der");
+    const KEY: &[u8] = include_bytes!("../../tests/fixtures/loopback_key.der");
+
+    /// A FIT row from its comma-separated fields.
+    fn fit(row: &str) -> Vec<u8> {
+        let nibble = |c| if c == b',' { 0xB } else { c - b'0' };
+        let mut nibbles: Vec<u8> = row.bytes().map(nibble).collect();
+        nibbles.push(0xD);
+        nibbles.resize(nibbles.len().next_multiple_of(2), 0);
+        nibbles.chunks(2).map(|n| n[0] << 4 | n[1]).collect()
+    }
+
+    /// Logs a client in, sends it the frames and closes.
+    fn serve(listener: &TcpListener, frames: &[(StreamMsgType, Vec<u8>)]) {
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![CERT.into()], PrivateKeyDer::Pkcs8(KEY.into()))
+            .unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut stream = StreamOwned::new(ServerConnection::new(Arc::new(config)).unwrap(), socket);
+        let mut header = [0; 2];
+        stream.read_exact(&mut header).unwrap();
+        stream
+            .read_exact(&mut vec![0; usize::from(header[0])])
+            .unwrap();
+        write_raw_frame(&mut stream, StreamMsgType::Metadata, b"STOCK.PRO").unwrap();
+        for (code, payload) in frames {
+            write_raw_frame(&mut stream, *code, payload).unwrap();
+        }
+    }
+
+    fn connect(socket: TcpStream) -> StreamingClient {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(CERT)).unwrap();
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tls = ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        let second = Duration::from_secs(1);
+        StreamingClient::connect_with_stream(connection::ConnectWithStreamArgs {
+            creds: &Credentials::new("user@example.com", "password"),
+            stream: StreamOwned::new(tls, socket),
+            server_addr: "localhost".to_owned(),
+            hosts: &[],
+            ring_size: 64,
+            wait_strategy: ring::AdaptiveWaitStrategy::low_latency(),
+            consumer_cpu: None,
+            policy: ReconnectPolicy::Manual,
+            wait_ms: 1_000,
+            wait_max_ms: 1_000,
+            wait_rate_limited_ms: 1_000,
+            wait_server_restart_ms: 1_000,
+            jitter: JitterMode::default(),
+            replay_burst_size: 1,
+            replay_pace_ms: 0,
+            connect_timeout: second,
+            read_timeout: 10 * second,
+            io_read_slice: Duration::from_millis(25),
+            keepalive: connection::TcpKeepaliveSpec {
+                idle: second,
+                interval: second,
+                retries: 2,
+            },
+            ping_interval: second,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_live_session_delivers_the_current_bar_ahead_of_each_trade() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut contract = 7_i32.to_be_bytes().to_vec();
+        contract.extend(Contract::stock("NVDA").to_bytes());
+        let frames = [
+            (StreamMsgType::Contract, contract),
+            (
+                StreamMsgType::Ohlcvc,
+                fit("7,1000,20600,20650,20500,20600,10,1,8,20260701"),
+            ),
+            (
+                StreamMsgType::Trade,
+                fit("7,1000,1,5,0,20600,57,8,20260701"),
+            ),
+            // One second and seventy cents after the trade before, of the same size.
+            (StreamMsgType::Trade, fit("7,1000,1,0,0,70")),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Dialled ahead of the server thread and with a deadline, so a failure on
+        // either side ends the test instead of leaving the other waiting.
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut seen = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(&listener, &frames));
+            let client = connect(socket);
+            while let Some(event) = client.next_event().unwrap() {
+                match event {
+                    StreamEvent::Data(StreamData::Ohlcvc {
+                        close,
+                        high,
+                        volume,
+                        count,
+                        ..
+                    }) => seen.push(("bar", close, high, volume, count)),
+                    StreamEvent::Data(StreamData::Trade { price, .. }) => {
+                        seen.push(("trade", price, 0.0, 0, 0));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(client.dropped_count(), 0);
+        });
+        assert_eq!(
+            seen,
+            [
+                ("bar", 206.0, 206.5, 10, 1),
+                ("trade", 206.0, 0.0, 0, 0),
+                ("bar", 206.7, 206.7, 15, 2),
+                ("trade", 206.7, 0.0, 0, 0),
+            ]
         );
     }
 }
