@@ -5291,28 +5291,36 @@ mod live_session_tests {
     #[test]
     fn a_client_closed_on_a_quiet_session_sends_what_is_queued_and_stop() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let codes = std::thread::scope(|scope| {
-            let server = scope.spawn(|| {
-                let mut stream = log_in(&listener);
-                let (mut codes, mut header) = (Vec::new(), [0; 2]);
-                while stream.read_exact(&mut header).is_ok() {
-                    codes.push(header[1]);
-                    let mut payload = vec![0; usize::from(header[0])];
-                    stream.read_exact(&mut payload).unwrap();
+        // The flag is raised before the command is queued, and the I/O thread may
+        // see it alone.
+        for flag_alone in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let codes = std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let mut stream = log_in(&listener);
+                    let (mut codes, mut header) = (Vec::new(), [0; 2]);
+                    while stream.read_exact(&mut header).is_ok() {
+                        codes.push(header[1]);
+                        let mut payload = vec![0; usize::from(header[0])];
+                        stream.read_exact(&mut payload).unwrap();
+                    }
+                    codes
+                });
+                let client = connect(socket, ReconnectPolicy::Manual);
+                client.subscribe(Contract::stock("AAPL").trade()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                client.unsubscribe(Contract::stock("AAPL").trade()).unwrap();
+                if flag_alone {
+                    client.shutdown.store(true, Ordering::Release);
+                    std::thread::sleep(Duration::from_millis(200));
                 }
-                codes
+                drop(client);
+                server.join().unwrap()
             });
-            let client = connect(socket, ReconnectPolicy::Manual);
-            client.subscribe(Contract::stock("AAPL").trade()).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
-            client.unsubscribe(Contract::stock("AAPL").trade()).unwrap();
-            drop(client);
-            server.join().unwrap()
-        });
-        let last = [StreamMsgType::RemoveTrade as u8, StreamMsgType::Stop as u8];
-        assert!(codes.ends_with(&last), "{codes:?}");
+            let last = [StreamMsgType::RemoveTrade as u8, StreamMsgType::Stop as u8];
+            assert!(codes.ends_with(&last), "flag alone {flag_alone}: {codes:?}");
+        }
     }
 
     #[test]

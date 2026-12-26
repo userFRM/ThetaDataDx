@@ -988,10 +988,6 @@ where
             carried
         } else {
             'inner: loop {
-                if shutdown.load(Ordering::Relaxed) {
-                    break 'session;
-                }
-
                 // --- Phase 1: Try to read a frame (short blocking read) ---
                 let mut frames = UntilShutdown {
                     reader: &mut reader,
@@ -1097,13 +1093,10 @@ where
                         }
 
                         // A permanent disconnect decided by the decoder ends
-                        // this session: it sets `shutdown`, and the reason is
-                        // one `reconnect_delay` will not retry, so the loop
-                        // leaves through the shutdown check above without
-                        // entering the reconnect decision. That check cannot
-                        // tell a server-initiated end from a user-initiated
-                        // one, so the terminal event is published here, where
-                        // the reason is still in hand. Without it a consumer
+                        // this session: the reason is one `reconnect_delay`
+                        // will not retry, so the loop leaves without entering
+                        // the reconnect decision, and the terminal event is
+                        // published here. Without it a consumer
                         // reads the session as still trying, for ever. It is
                         // published after the `Disconnected` it follows from,
                         // because nothing may follow the terminal event.
@@ -1138,6 +1131,7 @@ where
                         }
                         if let Some(session_drop) = permanent_drop {
                             publish_exhausted!(session_drop, 0);
+                            break 'session;
                         }
                     }
                     Ok(FrameRead::Eof) => {
@@ -1236,6 +1230,13 @@ where
                 // The frames leave together in one write at the end of the
                 // drain, so a subscribe over a whole option chain is a few
                 // sends rather than one per contract.
+                //
+                // The flag alone ends the session too: it is raised before
+                // `Shutdown` is queued, and a full channel refuses `Shutdown`.
+                // It is read before the drain, so the drain has every frame
+                // queued ahead of it.
+                let closing = shutdown.load(Ordering::Acquire);
+                let mut stop_framed = false;
                 let framed = loop {
                     match cmd_rx.try_recv() {
                         Ok(IoCommand::WriteFrame { code, payload }) => {
@@ -1244,24 +1245,16 @@ where
                                 break Err(e);
                             }
                         }
-                        Ok(IoCommand::Shutdown) => {
-                            let stop_payload = protocol::build_stop_payload();
-                            if let Err(e) = write_raw_frame_no_flush(
-                                &mut outbound,
-                                StreamMsgType::Stop,
-                                &stop_payload,
-                            ) {
-                                break Err(e);
-                            }
+                        Err(std_mpsc::TryRecvError::Empty) if !closing => break Ok(()),
+                        Ok(IoCommand::Shutdown) | Err(_) => {
                             tracing::debug!("sending STOP, I/O thread exiting");
                             shutdown.store(true, Ordering::Release);
-                            break Ok(());
-                        }
-                        Err(std_mpsc::TryRecvError::Empty) => break Ok(()),
-                        Err(std_mpsc::TryRecvError::Disconnected) => {
-                            tracing::debug!("command channel disconnected, I/O thread exiting");
-                            shutdown.store(true, Ordering::Release);
-                            break Ok(());
+                            stop_framed = true;
+                            break write_raw_frame_no_flush(
+                                &mut outbound,
+                                StreamMsgType::Stop,
+                                &protocol::build_stop_payload(),
+                            );
                         }
                     }
                 };
@@ -1272,7 +1265,7 @@ where
                         // all the same, since silence would mask a half-closed
                         // socket or a full kernel buffer.
                         tracing::warn!(error = %e, "failed to send STOP frame on shutdown");
-                        continue 'inner;
+                        break 'session;
                     }
                     // A steady-state write failure means the socket's
                     // write side is broken. Reading on never recovers
@@ -1301,6 +1294,9 @@ where
                     }
                     authenticated.store(false, Ordering::Release);
                     break 'inner (reason, cause);
+                }
+                if stop_framed {
+                    break 'session;
                 }
             }
         }; // end inner read loop (yields the session's reason + cause)
