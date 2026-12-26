@@ -90,13 +90,15 @@ impl std::fmt::Display for TransportErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StreamErrorKind {
-    /// Could not connect to any streaming server.
+    /// Could not connect to any streaming server, or the server takes no
+    /// login for now.
     ConnectionRefused,
     /// Operation timed out.
     Timeout,
     /// Wire protocol violation (corrupt frame, unexpected payload).
     ProtocolError,
-    /// Server disconnected the client.
+    /// Server disconnected the client, or refused the account's login for a
+    /// reason that a retry does not change.
     Disconnected,
     /// Server sent `TOO_MANY_REQUESTS` -- back off.
     TooManyRequests,

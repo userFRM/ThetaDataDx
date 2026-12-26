@@ -24,7 +24,6 @@
 //! and discarded before `sonic_rs::from_str` touches it.
 
 mod broadcast;
-mod contract_map;
 mod format;
 mod session;
 mod subscribe;

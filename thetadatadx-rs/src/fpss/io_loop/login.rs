@@ -198,7 +198,7 @@ where
                 }
                 FrameRead::Eof => {
                     return Err(Error::Stream {
-                        kind: crate::error::StreamErrorKind::Disconnected,
+                        kind: crate::error::StreamErrorKind::ConnectionRefused,
                         message: "connection closed during login handshake".to_string(),
                     });
                 }
@@ -353,6 +353,21 @@ mod tests {
             .expect("Disconnected frame must produce LoginResult::Disconnected, not Err");
         assert!(matches!(result, LoginResult::Disconnected(_)));
         assert!(pending.is_empty());
+    }
+
+    /// A server that hangs up during the login takes none yet, as while it
+    /// restarts: the connection is refused, which a caller may retry, and not
+    /// the account, which is `Disconnected`.
+    #[test]
+    fn a_hangup_during_login_is_a_refused_connection() {
+        let result = run_handshake(&mut std::io::empty(), &mut Vec::new());
+        assert!(matches!(
+            result,
+            Err(Error::Stream {
+                kind: crate::error::StreamErrorKind::ConnectionRefused,
+                ..
+            })
+        ));
     }
 
     /// End-to-end coverage that the io_loop-level forwarding path does
