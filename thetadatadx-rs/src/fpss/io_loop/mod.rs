@@ -963,10 +963,10 @@ where
         // read: the only `reader` available here is the dead pre-drop
         // stream, so reading it would waste a full `read_timeout` and emit
         // a spurious `TimedOut` Disconnected/Reconnecting pair before
-        // re-deriving the wrong class. Honour the shutdown flag first (the
-        // inner loop's own first act) so a carried reason can never wedge
-        // a shutting-down thread, then drive the reconnect decision
-        // straight off the preserved reason instead of the stale read. A
+        // re-deriving the wrong class. Honour the shutdown flag first, so a
+        // carried reason can never wedge a shutting-down thread, then drive
+        // the reconnect decision straight off the preserved reason instead of
+        // the stale read. A
         // session that successfully reconnected has no carried reason, so
         // a live read on it always re-derives a fresh class below: the
         // carry only holds the class WHILE we are still failing to
