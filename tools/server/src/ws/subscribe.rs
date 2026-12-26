@@ -1,14 +1,16 @@
 //! Subscribe / unsubscribe request handling from WebSocket clients.
 
 use axum::extract::ws::WebSocket;
+use serde::Serialize;
 use sonic_rs::prelude::*;
 
-use thetadatadx::SecType;
 use thetadatadx::fpss::protocol::{Contract, Subscription};
 use thetadatadx::time::is_valid_yyyymmdd;
+use thetadatadx::{SecType, StreamResponseType};
 
 use crate::state::{AppState, StrikeFormat};
 
+use super::format::build_req_response;
 use super::session::send_response;
 
 /// Max accepted payload size for a single client `Message::Text` frame.
@@ -19,72 +21,44 @@ use super::session::send_response;
 /// touches the bytes.
 pub(super) const WS_MAX_TEXT_BYTES: usize = 4 * 1024;
 
-/// Stream-request acknowledgement value carried in the `REQ_RESPONSE`
-/// header's `response` field.
-///
-/// The strings match ThetaData's stream-request verification vocabulary
-/// so a client written against the Terminal WebSocket contract reads the
-/// acknowledgement directly:
-///
-/// - `SUBSCRIBED` — the request was accepted. ThetaData documents one
-///   success token; it covers add, remove, and stop acknowledgements,
-///   since the protocol defines no distinct value for a removal.
-/// - `ERROR` — the request was rejected (bad envelope, streaming not
-///   started, or an upstream failure).
-///
-/// ThetaData also documents `MAX_STREAMS_REACHED` and `INVALID_PERMS`,
-/// but the upstream FPSS error type does not carry enough to tell those
-/// apart from a generic failure, so both currently fall through to
-/// `Error` with a descriptive message. The more specific values belong
-/// here once the error type surfaces the category.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReqResponse {
-    Subscribed,
-    Error,
+/// Read a client message, as JSON or as a Python dict literal. The terminal's
+/// reader takes both, and ThetaData's Python samples send `str(dict)`, with
+/// single quotes and `True`.
+fn read_message(text: &str) -> Option<sonic_rs::Value> {
+    sonic_rs::from_str(text)
+        .or_else(|_| sonic_rs::from_str(&python_dict_to_json(text)))
+        .ok()
 }
 
-impl ReqResponse {
-    /// The exact wire string ThetaData clients match on.
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            ReqResponse::Subscribed => "SUBSCRIBED",
-            ReqResponse::Error => "ERROR",
+/// `text`, a Python dict literal, with its strings and constants in JSON form.
+fn python_dict_to_json(text: &str) -> String {
+    let mut json = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                json.push('"');
+                while let Some(s) = chars.next().filter(|s| *s != c) {
+                    match s {
+                        // Python escapes a single quote, which JSON does not.
+                        '\\' => match chars.next() {
+                            Some('\'') => json.push('\''),
+                            escaped => json.extend(std::iter::once('\\').chain(escaped)),
+                        },
+                        '"' => json.push_str("\\\""),
+                        _ => json.push(s),
+                    }
+                }
+                json.push('"');
+            }
+            'N' => {
+                json.push_str("null");
+                chars.nth("one".len() - 1);
+            }
+            _ => json.push(c.to_ascii_lowercase()),
         }
     }
-}
-
-/// Build the `REQ_RESPONSE` acknowledgement envelope. Pure: it allocates
-/// only the JSON value, so the exact wire shape — including the
-/// `response` token and an optional `error` diagnostic — is testable
-/// without a live socket. `error` is omitted entirely on a success ack.
-///
-/// `status` is the live terminal->FPSS connectivity (`CONNECTED` /
-/// `DISCONNECTED`), which the terminal stamps into every message header.
-pub(super) fn build_req_response(
-    response: ReqResponse,
-    req_id: i64,
-    error: Option<&str>,
-    status: &str,
-) -> sonic_rs::Value {
-    match error {
-        Some(msg) => sonic_rs::json!({
-            "header": {
-                "type": "REQ_RESPONSE",
-                "status": status,
-                "response": response.as_str(),
-                "req_id": req_id,
-                "error": msg,
-            }
-        }),
-        None => sonic_rs::json!({
-            "header": {
-                "type": "REQ_RESPONSE",
-                "status": status,
-                "response": response.as_str(),
-                "req_id": req_id,
-            }
-        }),
-    }
+    json
 }
 
 /// Parse and handle a client subscription command.
@@ -105,21 +79,16 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
             "text frame exceeds maximum of {WS_MAX_TEXT_BYTES} bytes (got {})",
             text.len()
         );
-        let resp = build_req_response(
-            ReqResponse::Error,
-            0,
-            Some(err_msg.as_str()),
-            state.fpss_status(),
-        );
+        let resp = build_req_response(StreamResponseType::Error, 0, Some(err_msg));
         send_response(socket, &resp, "oversize_text_reply").await;
         return;
     }
 
-    let obj: sonic_rs::Value = match sonic_rs::from_str(text) {
-        Ok(v) => v,
-        Err(_) => {
+    let obj = match read_message(text) {
+        Some(v) => v,
+        None => {
             tracing::warn!("invalid WebSocket JSON: {}", text);
-            let resp = build_req_response(ReqResponse::Error, 0, None, state.fpss_status());
+            let resp = build_req_response(StreamResponseType::Error, 0, None);
             send_response(socket, &resp, "invalid_json_reply").await;
             return;
         }
@@ -175,12 +144,7 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
         Ok(subs) => subs,
         Err(err_msg) => {
             tracing::warn!(req_type = %req_type, error = %err_msg, "WS subscribe: command rejected");
-            let resp = build_req_response(
-                ReqResponse::Error,
-                req_id,
-                Some(err_msg.as_str()),
-                state.fpss_status(),
-            );
+            let resp = build_req_response(StreamResponseType::Error, req_id, Some(err_msg));
             send_response(socket, &resp, "bad_request_reply").await;
             return;
         }
@@ -205,9 +169,7 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
         let resp = match result {
             // Both add and remove acknowledge with the single documented
             // success token; the protocol defines no removal-specific value.
-            Ok(()) => {
-                build_req_response(ReqResponse::Subscribed, req_id, None, state.fpss_status())
-            }
+            Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
             Err(e) => {
                 tracing::warn!(error = %e, "FPSS subscription failed");
                 let err_msg = e.to_string();
@@ -215,12 +177,7 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
                 // or permission rejection from a generic failure, so every
                 // upstream error maps to the generic token. The enum carries
                 // the more specific values for the day the error type does.
-                build_req_response(
-                    ReqResponse::Error,
-                    req_id,
-                    Some(err_msg.as_str()),
-                    state.fpss_status(),
-                )
+                build_req_response(StreamResponseType::Error, req_id, Some(err_msg))
             }
         };
         send_response(socket, &resp, "subscription_reply").await;
@@ -230,10 +187,9 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
         // client believes it is subscribed while no feed is installed.
         tracing::warn!("FPSS streaming not started, subscription command rejected");
         let resp = build_req_response(
-            ReqResponse::Error,
+            StreamResponseType::Error,
             req_id,
-            Some("streaming is not started; no subscription was installed"),
-            state.fpss_status(),
+            Some("streaming is not started; no subscription was installed".to_string()),
         );
         send_response(socket, &resp, "streaming_off_reply").await;
     }
@@ -250,17 +206,16 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
 /// so the client can tell "your streams are gone" from "nothing
 /// happened". The single documented success token acknowledges the
 /// applied removal, since the protocol defines no removal-specific value.
-fn build_stop_response(state: &AppState, req_id: i64) -> sonic_rs::Value {
+fn build_stop_response(state: &AppState, req_id: i64) -> impl Serialize {
     use thetadatadx::fpss::protocol::{FullSubscriptionKind, Subscription, SubscriptionKind};
 
     let stream = state.client().stream();
     if !stream.is_streaming() {
         tracing::warn!("FPSS streaming not started; STOP removed nothing");
         return build_req_response(
-            ReqResponse::Error,
+            StreamResponseType::Error,
             req_id,
-            Some("streaming is not started; no stream was stopped"),
-            state.fpss_status(),
+            Some("streaming is not started; no stream was stopped".to_string()),
         );
     }
 
@@ -272,12 +227,7 @@ fn build_stop_response(state: &AppState, req_id: i64) -> sonic_rs::Value {
         Err(e) => {
             tracing::warn!(error = %e, "STOP: could not read active subscriptions");
             let msg = e.to_string();
-            return build_req_response(
-                ReqResponse::Error,
-                req_id,
-                Some(msg.as_str()),
-                state.fpss_status(),
-            );
+            return build_req_response(StreamResponseType::Error, req_id, Some(msg));
         }
     };
     let full = match stream.active_full_subscriptions() {
@@ -285,12 +235,7 @@ fn build_stop_response(state: &AppState, req_id: i64) -> sonic_rs::Value {
         Err(e) => {
             tracing::warn!(error = %e, "STOP: could not read active full subscriptions");
             let msg = e.to_string();
-            return build_req_response(
-                ReqResponse::Error,
-                req_id,
-                Some(msg.as_str()),
-                state.fpss_status(),
-            );
+            return build_req_response(StreamResponseType::Error, req_id, Some(msg));
         }
     };
 
@@ -312,16 +257,11 @@ fn build_stop_response(state: &AppState, req_id: i64) -> sonic_rs::Value {
         .collect::<Vec<_>>();
 
     match stream.unsubscribe_many(removals) {
-        Ok(()) => build_req_response(ReqResponse::Subscribed, req_id, None, state.fpss_status()),
+        Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
         Err(e) => {
             tracing::warn!(error = %e, "STOP: unsubscribe failed");
             let msg = e.to_string();
-            build_req_response(
-                ReqResponse::Error,
-                req_id,
-                Some(msg.as_str()),
-                state.fpss_status(),
-            )
+            build_req_response(StreamResponseType::Error, req_id, Some(msg))
         }
     }
 }
@@ -335,12 +275,7 @@ fn build_stop_response(state: &AppState, req_id: i64) -> sonic_rs::Value {
 /// only be honored on a live stream; a command arriving before streaming
 /// has started installs nothing and is rejected with `ERROR` rather than a
 /// false-positive `SUBSCRIBED`.
-fn apply_bulk_trade(
-    state: &AppState,
-    sec_type: &str,
-    is_add: bool,
-    req_id: i64,
-) -> sonic_rs::Value {
+fn apply_bulk_trade(state: &AppState, sec_type: &str, is_add: bool, req_id: i64) -> impl Serialize {
     use thetadatadx::fpss::protocol::{FullSubscriptionKind, Subscription};
 
     let subscriptions = vec![Subscription::Full {
@@ -352,10 +287,9 @@ fn apply_bulk_trade(
     if !stream.is_streaming() {
         tracing::warn!("FPSS streaming not started; bulk trade command rejected");
         return build_req_response(
-            ReqResponse::Error,
+            StreamResponseType::Error,
             req_id,
-            Some("streaming is not started; no subscription was installed"),
-            state.fpss_status(),
+            Some("streaming is not started; no subscription was installed".to_string()),
         );
     }
 
@@ -365,16 +299,11 @@ fn apply_bulk_trade(
         stream.unsubscribe_many(subscriptions)
     };
     match result {
-        Ok(()) => build_req_response(ReqResponse::Subscribed, req_id, None, state.fpss_status()),
+        Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
         Err(e) => {
             tracing::warn!(error = %e, "bulk trade subscription failed");
             let err_msg = e.to_string();
-            build_req_response(
-                ReqResponse::Error,
-                req_id,
-                Some(err_msg.as_str()),
-                state.fpss_status(),
-            )
+            build_req_response(StreamResponseType::Error, req_id, Some(err_msg))
         }
     }
 }
@@ -409,12 +338,14 @@ fn command_subscriptions(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let contracts = if sec_type == "OPTION" {
+        // `expiration` and `strike` may be numbers or text that holds one:
+        // the terminal reads both, and ThetaData's samples send text.
         // Externally-sourced values are parsed fallibly, never narrowed
         // with `as`: a wrapped value would address a garbage contract
         // instead of surfacing the bad request.
         let exp_i64 = contract_obj
             .get("expiration")
-            .and_then(|v| v.as_i64())
+            .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
             .ok_or_else(|| "expiration must be an integer".to_string())?;
         let exp = i32::try_from(exp_i64)
             .map_err(|_| format!("expiration {exp_i64} exceeds i32 range"))?;
@@ -433,7 +364,9 @@ fn command_subscriptions(
         // verbatim; the default, matching the outbound WS frame) or a
         // dollar value (`550`, scaled to wire thousandths). Either way it
         // reaches `Contract::option_raw` in wire units.
-        let raw_strike = contract_obj.get("strike").and_then(|v| v.as_f64());
+        let raw_strike = contract_obj
+            .get("strike")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
         let strike = match strike_format {
             StrikeFormat::Terminal => parse_strike_thousandths(raw_strike),
             StrikeFormat::Dollars => parse_strike_dollars(raw_strike),
@@ -662,6 +595,55 @@ fn subscription_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ThetaData's Python samples send `str(dict)`.
+    #[test]
+    fn a_python_dict_reads_like_the_same_json() {
+        for (python, json) in [
+            (
+                "{'msg_type': 'STREAM', 'sec_type': 'OPTION', 'req_type': 'TRADE', 'add': True, \
+                 'id': 0, 'contract': {'root': 'SPXW', 'expiration': '20240315', \
+                 'strike': '4800000', 'right': 'C'}}",
+                r#"{"msg_type": "STREAM", "sec_type": "OPTION", "req_type": "TRADE", "add": true,
+                    "id": 0, "contract": {"root": "SPXW", "expiration": "20240315",
+                    "strike": "4800000", "right": "C"}}"#,
+            ),
+            // Python writes a string that holds a single quote in double
+            // quotes, and one that holds both kinds with an escape.
+            (
+                r#"{'add': False, 'n': None, 'a': "O'X", 'b': 'say "T"', 'c': 'O\'X "T"', 'd': 'x\\'}"#,
+                r#"{"add": false, "n": null, "a": "O'X", "b": "say \"T\"", "c": "O'X \"T\"", "d": "x\\"}"#,
+            ),
+        ] {
+            let read = read_message(python).expect("the dict reads");
+            assert_eq!(read, read_message(json).expect("the JSON reads"));
+        }
+        assert!(read_message("{'msg_type': 'STREAM'").is_none());
+    }
+
+    /// The option contract as ThetaData's samples send it, every value text.
+    #[test]
+    fn an_option_contract_sent_as_text_subscribes() {
+        let message = read_message(
+            "{'contract': {'root': 'SPXW', 'expiration': '20240315', \
+             'strike': '4800000', 'right': 'C'}}",
+        )
+        .expect("the dict reads");
+        let plan = |strike_format| {
+            command_subscriptions(
+                "TRADE",
+                "OPTION",
+                message.get("contract").expect("a contract"),
+                strike_format,
+            )
+        };
+        assert_eq!(
+            plan(StrikeFormat::Terminal),
+            Ok(vec![
+                Contract::option_raw("SPXW", 20_240_315, true, 4_800_000).trade()
+            ])
+        );
+    }
 
     // -----------------------------------------------------------------------
     //  strike 1/10-cent integer -> wire thousandths (verbatim)
@@ -973,63 +955,6 @@ mod tests {
     // -----------------------------------------------------------------------
     //  C1 — WS text frame cap
     // -----------------------------------------------------------------------
-
-    // -----------------------------------------------------------------------
-    //  REQ_RESPONSE stream-verification values
-    // -----------------------------------------------------------------------
-
-    /// Read the `header.response` token out of a built acknowledgement.
-    fn response_token(value: &sonic_rs::Value) -> String {
-        value
-            .get("header")
-            .and_then(|h| h.get("response"))
-            .and_then(|r| r.as_str())
-            .unwrap_or("")
-            .to_string()
-    }
-
-    /// The acknowledgement tokens are the exact strings ThetaData's
-    /// stream-request verification contract defines. A drift here breaks
-    /// every client matching on the wire value.
-    #[test]
-    fn req_response_tokens_match_thetadata_vocabulary() {
-        assert_eq!(ReqResponse::Subscribed.as_str(), "SUBSCRIBED");
-        assert_eq!(ReqResponse::Error.as_str(), "ERROR");
-    }
-
-    /// A successful subscribe acknowledges with `SUBSCRIBED` (the prior
-    /// `OK` was not part of the verification vocabulary), and the success
-    /// envelope carries no `error` field.
-    #[test]
-    fn success_subscribe_returns_subscribed() {
-        let resp = build_req_response(ReqResponse::Subscribed, 7, None, "CONNECTED");
-        assert_eq!(response_token(&resp), "SUBSCRIBED");
-        assert_eq!(
-            resp.get("header")
-                .and_then(|h| h.get("req_id"))
-                .unwrap()
-                .as_i64(),
-            Some(7)
-        );
-        assert!(
-            resp.get("header").and_then(|h| h.get("error")).is_none(),
-            "a success ack must not carry an error field"
-        );
-    }
-
-    /// A validation failure acknowledges with `ERROR` and a diagnostic
-    /// `error` field naming the cause.
-    #[test]
-    fn validation_failure_returns_error_with_message() {
-        let resp = build_req_response(ReqResponse::Error, 3, Some("symbol too long"), "CONNECTED");
-        assert_eq!(response_token(&resp), "ERROR");
-        assert_eq!(
-            resp.get("header")
-                .and_then(|h| h.get("error"))
-                .and_then(|e| e.as_str()),
-            Some("symbol too long")
-        );
-    }
 
     #[test]
     fn ws_text_cap_is_tight() {

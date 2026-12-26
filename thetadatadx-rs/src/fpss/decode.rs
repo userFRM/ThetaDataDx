@@ -219,9 +219,6 @@ fn warn_invalid_price_type(kind: &'static str, contract_id: i32, price_type: i32
 /// `ContractAssigned` frame. The numeric wire id of the unresolved
 /// contract follows the prefix verbatim (e.g. `"__pending:42"`).
 ///
-/// Downstream consumers (notably the WS bridge) parse the suffix back
-/// into an `i32` to surface `unresolved_contract_id` to operators
-/// without re-introducing the wire id on the public `StreamData` surface.
 /// Production callbacks should detect the sentinel via
 /// `contract.sec_type == SecType::Unknown` — the prefix is a diagnostic
 /// payload, not a stable identifier.

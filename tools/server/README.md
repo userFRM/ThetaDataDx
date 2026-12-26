@@ -104,8 +104,8 @@ Mirrored 1:1 from the JVM terminal: unauthenticated `GET`, bare `text/plain` bod
 
 ```
 GET /v3/terminal/shutdown       # "OK"; kills the server process
-GET /v3/terminal/fpss/status    # streaming channel health: CONNECTED / DISCONNECTED
-GET /v3/terminal/mdds/status    # market-data channel health: CONNECTED / DISCONNECTED
+GET /v3/terminal/fpss/status    # streaming channel health: CONNECTED / UNVERIFIED / DISCONNECTED / ERROR
+GET /v3/terminal/mdds/status    # CONNECTED: signed in to the market-data service at start (does not follow an outage)
 ```
 
 ### Response format
@@ -137,13 +137,16 @@ Every failed request returns the HTTP status with a plain-text (`text/plain`) de
 
 Connect to `ws://127.0.0.1:25520/v1/events` to receive streaming events.
 
-One client at a time: a second connection replaces the first. The existing client receives a Close frame (code 1000, reason `replaced by a new client connection`) and the new client takes over the stream, matching the legacy terminal.
+One client at a time: a second connection takes over the stream, as on the terminal. The terminal leaves the first client connected without data; this server closes it with a Close frame (code 1000, reason `replaced by a new client connection`).
 
 The server sends:
 - `STATUS` messages every second with the streaming connection state
-- `QUOTE`, `TRADE`, `OHLC` events when the streaming feed is connected and subscriptions are active
+- `QUOTE`, `TRADE`, `OHLC`, `MARKET_VALUE` events when the streaming feed is connected and subscriptions are active
+- `STATE` messages (`START`, `STOP`) when the feed starts or stops its session
 
-Send JSON commands to manage subscriptions:
+When the streaming servers cannot be reached, at start or later, the server keeps trying until they are back.
+
+Send JSON commands to manage subscriptions. A Python dict sent as `str(dict)`, as in ThetaData's samples, works as well:
 
 ```json
 {
@@ -161,7 +164,7 @@ Send JSON commands to manage subscriptions:
 - **256 simultaneous HTTP requests admitted at the edge:** requests past the cap queue and are served in order rather than rejected, so a connection flood can't exhaust the runtime. Genuine upstream exhaustion surfaces as `503` + `Retry-After`, not 500. **64 KiB body limit**, **4 KiB WebSocket `Message::Text` cap**.
 - **`BoundedQuery<32>` extractor** counts `&`-delimited query-string pairs BEFORE `serde_urlencoded` runs, so a `?a=1&b=2&...` flood is rejected at parse time rather than after HashMap rehashing allocates MB+.
 - **Streaming TLS** verifies every peer against a captured SubjectPublicKeyInfo pin (`PinnedVerifier`, constant-time SHA-256 compare); MITM presenting any other cert is rejected even if it chains to a trusted CA. See `docs-site/docs/streaming/index.md`.
-- **Dropped events are logged:** when the WebSocket fan-out falls behind and the server's broadcast buffer is full, events are dropped rather than stalling the stream, and a warning with the running total is logged every 1,024 drops.
+- **Dropped events are logged:** when a WebSocket client reads more slowly than events arrive and its send buffer is full, events are dropped rather than stalling the stream, and a warning with the running total is logged every 1,024 drops.
 
 Example: shutting the server down, exactly as with the JVM terminal:
 

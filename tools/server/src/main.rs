@@ -35,14 +35,17 @@ pub mod golden_responses;
 use std::io::{IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use axum::serve::ListenerExt as _;
 use clap::Parser;
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroizing;
 
-use thetadatadx::config::{MarketDataEnvironment, StreamingEnvironment, WaitMode};
-use thetadatadx::{Client, Credentials, DirectConfig};
+use thetadatadx::config::{
+    MarketDataEnvironment, ReconnectAttemptLimits, ReconnectPolicy, StreamingEnvironment, WaitMode,
+};
+use thetadatadx::{Client, Credentials, DirectConfig, Error, StreamErrorKind};
 
 use crate::state::{AppState, StrikeFormat};
 
@@ -351,7 +354,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // combination resolves correctly too. The arg parser has already
     // rejected any value outside each channel's allowed set, so the matches
     // below are total over the values that reach here.
-    let config = if let Some(config_path) = &args.config {
+    let mut config = if let Some(config_path) = &args.config {
         tracing::info!(config_file = %config_path, "loaded config from file");
         DirectConfig::from_file(config_path)?
     } else {
@@ -370,6 +373,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         config
     };
+    // Nobody may be watching when the stream drops, so reconnect for as long
+    // as an outage lasts, as the terminal does. The SDK gives up after five
+    // minutes; the counts here are the highest it accepts.
+    let mut limits = ReconnectAttemptLimits::default();
+    limits.max_elapsed = Duration::ZERO;
+    limits.max_attempts = 100_000;
+    limits.max_rate_limited_attempts = 100_000;
+    limits.max_server_restart_attempts = 100_000;
+    config.reconnect.policy = ReconnectPolicy::Auto(limits);
 
     // Step 3: Connect unified client (gRPC market-data).
     let client = Client::connect(&creds, config).await?;
@@ -380,14 +392,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Step 5: Start FPSS streaming bridge.
     if !args.no_streaming {
-        match ws::start_fpss_bridge(state.clone()) {
-            Ok(()) => {
-                tracing::info!("FPSS bridge connected");
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "FPSS bridge failed to connect (streaming unavailable)");
-            }
-        }
+        start_streaming(state.clone());
     } else {
         tracing::info!("FPSS bridge skipped (--no-streaming)");
     }
@@ -460,6 +465,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing::info!("thetadatadx-server stopped");
     Ok(())
+}
+
+/// Start the streaming bridge. When that fails for a reason that passes, try
+/// again in the background until it starts, as the terminal does.
+fn start_streaming(state: AppState) {
+    let Err(e) = ws::start_fpss_bridge(state.clone()) else {
+        tracing::info!("FPSS bridge connected");
+        return;
+    };
+    let Some(delay) = start_retry_delay(&e) else {
+        tracing::warn!(error = %e, "FPSS bridge failed to connect (streaming unavailable)");
+        return;
+    };
+    tracing::warn!(error = %e, retry_in = ?delay, "FPSS bridge failed to connect, will retry");
+    // A thread of its own, which the runtime does not wait for: an attempt
+    // under way must not hold up the end of the program.
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        start_streaming(state);
+    });
+}
+
+/// How long to wait before starting the bridge again after `error`, or `None`
+/// when the login was refused. Another attempt would then fail as well or, for
+/// an account that is streaming elsewhere, could end that session.
+fn start_retry_delay(error: &Error) -> Option<Duration> {
+    match error {
+        Error::Auth { .. }
+        | Error::Stream {
+            kind: StreamErrorKind::Disconnected,
+            ..
+        } => None,
+        Error::Stream {
+            kind: StreamErrorKind::TooManyRequests,
+            ..
+        } => Some(Duration::from_secs(130)),
+        _ => Some(Duration::from_secs(5)),
+    }
 }
 
 /// Resolve credentials when neither `--email` nor `--password` was passed.
@@ -573,6 +616,20 @@ async fn shutdown_signal(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A login refused for good, such as for an account that is streaming
+    /// elsewhere, must not be tried again: it could end that other session.
+    #[test]
+    fn a_refused_login_is_not_retried() {
+        let delay = |kind| {
+            start_retry_delay(&Error::Stream {
+                kind,
+                message: String::new(),
+            })
+        };
+        assert_eq!(delay(StreamErrorKind::Disconnected), None);
+        assert!(delay(StreamErrorKind::ConnectionRefused).is_some());
+    }
 
     // Precedence: an explicit `--api-key` flag wins over everything else,
     // including the environment variable and the env email/password pair.
