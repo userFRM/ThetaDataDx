@@ -568,14 +568,22 @@ macro_rules! wire_enums {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = ();
+        impl std::str::FromStr for $name {
+            type Err = ();
 
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 match value {
                     $($wire $(| $alias)* => Ok(Self::$variant),)+
                     _ => Err(()),
                 }
+            }
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = ();
+
+            fn try_from(value: &str) -> Result<Self, Self::Error> {
+                value.parse()
             }
         }
     )*};
