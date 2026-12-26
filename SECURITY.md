@@ -51,7 +51,7 @@ All network operations enforce timeouts to prevent indefinite hangs:
 - **Nexus auth HTTP**: 10s request timeout, 5s connect timeout
 - **Market-data channel**: connect timeout + keepalive from `DirectConfig`
 - **Streaming TLS**: connect timeout wraps both TCP and TLS handshake
-- **Streaming reads**: a 10s read timeout matching the official terminal behavior
+- **Streaming reads**: a 30s read timeout matching the official terminal behavior
 
 ### TLS
 

@@ -229,7 +229,7 @@ macro_rules! __events {
                 ],
             }
             control Restart {
-                doc: "Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; delta decode state should be cleared on receipt.",
+                doc: "Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; contracts and their prices go on as they were.",
                 from: Restart,
                 columns: [],
             }

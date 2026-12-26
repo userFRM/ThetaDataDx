@@ -61,6 +61,22 @@ fn python_dict_to_json(text: &str) -> String {
     json
 }
 
+/// An integer, or text that holds one, as the terminal reads it.
+fn read_integer(value: &sonic_rs::Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+/// A boolean, or text that holds one, as the terminal reads it. A number is
+/// false there.
+fn read_bool(value: &sonic_rs::Value) -> Option<bool> {
+    value
+        .as_bool()
+        .or_else(|| Some(value.as_str()?.trim().eq_ignore_ascii_case("true")))
+        .or_else(|| value.is_number().then_some(false))
+}
+
 /// Parse and handle a client subscription command.
 pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: &mut WebSocket) {
     // Reject oversize Text frames BEFORE handing bytes to the JSON parser.
@@ -99,7 +115,7 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
     let msg_type = msg_type_val.as_str().unwrap_or("").to_uppercase();
 
     let id_val = obj.get("id").unwrap_or(&null_val);
-    let req_id = id_val.as_i64().unwrap_or(0);
+    let req_id = read_integer(id_val).unwrap_or(0);
 
     if msg_type == "STOP" {
         tracing::info!("WebSocket client requested STOP");
@@ -109,7 +125,7 @@ pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: 
     }
 
     let add_val = obj.get("add").unwrap_or(&null_val);
-    let is_add = add_val.as_bool().unwrap_or(true);
+    let is_add = read_bool(add_val).unwrap_or(true);
 
     let sec_type_val = obj.get("sec_type").unwrap_or(&null_val);
     let sec_type = sec_type_val.as_str().unwrap_or("").to_uppercase();
@@ -345,7 +361,7 @@ fn command_subscriptions(
         // instead of surfacing the bad request.
         let exp_i64 = contract_obj
             .get("expiration")
-            .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .and_then(read_integer)
             .ok_or_else(|| "expiration must be an integer".to_string())?;
         let exp = i32::try_from(exp_i64)
             .map_err(|_| format!("expiration {exp_i64} exceeds i32 range"))?;
@@ -643,6 +659,23 @@ mod tests {
                 Contract::option_raw("SPXW", 20_240_315, true, 4_800_000).trade()
             ])
         );
+    }
+
+    /// `add` and `id` as text read as the terminal reads them: taking "false" for
+    /// a subscribe would turn a removal into its opposite.
+    #[test]
+    fn a_command_with_its_values_as_text_reads_as_with_json_values() {
+        for (text, value) in [
+            ("\"false\"", false),
+            ("\"True\"", true),
+            ("false", false),
+            ("0", false),
+        ] {
+            assert_eq!(read_bool(&read_message(text).unwrap()), Some(value));
+        }
+        for text in ["7", "\"7\""] {
+            assert_eq!(read_integer(&read_message(text).unwrap()), Some(7));
+        }
     }
 
     // -----------------------------------------------------------------------

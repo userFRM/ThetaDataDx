@@ -167,7 +167,7 @@ x-anchors:
       type: string
       enum: [csv, json, json_new, json_legacy, ndjson, jsonl, html]
       default: csv
-    description: 'Response representation. Defaults to csv; `json_new` is an alias of `json`, and `jsonl` of `ndjson`.'
+    description: 'Response representation. Defaults to csv; `jsonl` is an alias of `ndjson`. `json` is `json_new`, or `json_legacy` for an account created before 31 October 2025, so name one of those two to fix the shape.'
 
   interval-param: &interval-param
     name: interval
@@ -540,12 +540,14 @@ x-anchors:
     description: |
       Successful response, in the representation the `format` parameter
       selects. Without `format` the body is CSV with a header row. With
-      `format=json` it is the envelope below: `response` holds the rows, except
+      `format=json_new` it is the envelope below: `response` holds the rows, except
       on option market-data routes, where it holds one
       `{"contract": {symbol, expiration, strike, right}, "data": [row, ...]}`
       block per contract, in the order the contracts arrived. `ndjson` / `jsonl`
       writes one row object per line with the contract columns inline, `html`
       a table, and `json_legacy` one array per column, keyed by column name.
+      `format=json` is `json_new`, or `json_legacy` for an account created
+      before 31 October 2025.
     content:
       text/csv:
         schema:
@@ -553,7 +555,7 @@ x-anchors:
       application/json:
         schema:
           anyOf:
-            - description: '`format=json` / `json_new`: the rows inside the `response` envelope.'
+            - description: '`format=json_new`, and `json` for newer accounts: the rows inside the `response` envelope.'
               type: object
               required: [response]
               properties:
@@ -583,7 +585,7 @@ x-anchors:
                           data:
                             type: array
                             items: *row
-            - description: '`format=json_legacy`: no envelope; one array per column, keyed by column name, where index `i` of every array is row `i`.'
+            - description: '`format=json_legacy`, and `json` for accounts created before 31 October 2025: no envelope; one array per column, keyed by column name, where index `i` of every array is row `i`.'
               type: object
               additionalProperties:
                 type: array
@@ -601,9 +603,11 @@ x-anchors:
       `expiration`, `strike` and `right` on option files, then the dataset's
       own columns. Times are integer milliseconds since midnight ET and dates
       `YYYYMMDD` integers. In CSV every text and price cell is quoted and
-      prices keep a decimal point (`"808.0"`); with `format=json` the rows sit
+      prices keep a decimal point (`"808.0"`); with `format=json_new` the rows sit
       in a `response` array with prices as strings, and with
-      `format=json_legacy` each column is an array keyed by its name. A
+      `format=json_legacy` each column is an array keyed by its name;
+      `format=json` is `json_legacy` for an account created before
+      31 October 2025 and `json_new` otherwise. A
       download that fails after the first bytes ends in a broken transfer,
       never a short file.
     content:
@@ -613,7 +617,7 @@ x-anchors:
       application/json:
         schema:
           anyOf:
-            - description: '`format=json` / `json_new`: the rows inside the `response` envelope.'
+            - description: '`format=json_new`, and `json` for newer accounts: the rows inside the `response` envelope.'
               type: object
               required: [response]
               properties:
@@ -622,7 +626,7 @@ x-anchors:
                   items:
                     type: object
                     additionalProperties: true
-            - description: '`format=json_legacy`: no envelope; one array per column, keyed by column name, where index `i` of every array is row `i`.'
+            - description: '`format=json_legacy`, and `json` for accounts created before 31 October 2025: no envelope; one array per column, keyed by column name, where index `i` of every array is row `i`.'
               type: object
               additionalProperties:
                 type: array

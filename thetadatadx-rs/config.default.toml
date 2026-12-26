@@ -33,10 +33,10 @@ max_message_size = 4194304
 
 # Concurrent in-flight market-data requests (gRPC channel-pool + request-
 # semaphore size). Absent (default) sizes the pool to your account's
-# subscription tier from the auth response (Free 1 / Value 2 / Standard 4 /
-# Pro 8). An explicit value is used verbatim with no client-side cap — the
-# allowance is enforced server-side, so set your boosted allowance here if
-# your account carries one. An explicit 0 is floored to 1.
+# allowance from the auth response: its subscription tier's (Free 1 / Value 2 /
+# Standard 4 / Pro 8) plus any additional requests it carries. An explicit
+# value is used verbatim with no client-side cap; the allowance is enforced
+# server-side. An explicit 0 is floored to 1.
 # max_concurrent_requests = 32
 
 # gRPC connect timeout (seconds). Default 10. Validated to [1, 300].
@@ -72,14 +72,12 @@ connect_timeout = 2000
 
 # Read timeout — how long to wait for data before the link is considered
 # dead (ms). Matches the terminal's streaming socket read timeout and rides
-# through the brief silence right after a full-market subscribe while the
-# server sets the subscription up. The ~100 ms cadence is the client's ping
-# to the server, not an inbound heartbeat; inbound frames arrive ~250 ms.
-read_timeout = 10000
+# through the silence right after a full-market subscribe while the server
+# sets the subscription up.
+read_timeout = 30000
 
-# Client outbound ping interval (ms). Matches the terminal's pinger (a fixed
-# 100 ms period after a 2 s warm-up). Reverse-direction liveness is the
-# inbound frame stream, which read_timeout guards.
+# Client outbound ping interval (ms), after a 2 s warm-up. Reverse-direction
+# liveness is the inbound frame stream, which read_timeout guards.
 ping_interval = 100
 
 # Initial reconnect wait after an involuntary disconnect (ms). The auto-

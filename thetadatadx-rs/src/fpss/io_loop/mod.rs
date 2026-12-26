@@ -382,6 +382,25 @@ pub(in crate::fpss) fn dec_active<T: Hash + Eq + Clone>(
     }
 }
 
+/// Ends the wait for the rest of a frame once the client is shutting down: the
+/// frame reader itself retries until its stall timeout.
+struct UntilShutdown<'a, R> {
+    reader: &'a mut R,
+    shutdown: &'a AtomicBool,
+}
+
+impl<R: std::io::Read> std::io::Read for UntilShutdown<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf).map_err(|e| {
+            if framing::is_transient_read(&e) && self.shutdown.load(Ordering::Relaxed) {
+                std::io::ErrorKind::ConnectionAborted.into()
+            } else {
+                e
+            }
+        })
+    }
+}
+
 /// Discard every queued outbound `WriteFrame` (a stale subscribe or ping) from
 /// the command channel without writing it. Returns `true` if a `Shutdown` (or a
 /// disconnected sender) was seen — in which case `shutdown` is set so the caller
@@ -906,6 +925,7 @@ where
     // dead. Slice-count accounting drifted (each slice is "roughly"
     // `io_read_slice` long, plus scheduling), so the deadline now
     // holds regardless of the configured slice size.
+    let step_timeout = super::protocol::step_timeout(read_timeout);
     let read_timeout_ms_total = u64::try_from(read_timeout.as_millis()).unwrap_or(u64::MAX);
     let mut current_host = host_index(
         &hosts,
@@ -943,10 +963,10 @@ where
         // read: the only `reader` available here is the dead pre-drop
         // stream, so reading it would waste a full `read_timeout` and emit
         // a spurious `TimedOut` Disconnected/Reconnecting pair before
-        // re-deriving the wrong class. Honour the shutdown flag first (the
-        // inner loop's own first act) so a carried reason can never wedge
-        // a shutting-down thread, then drive the reconnect decision
-        // straight off the preserved reason instead of the stale read. A
+        // re-deriving the wrong class. Honour the shutdown flag first, so a
+        // carried reason can never wedge a shutting-down thread, then drive
+        // the reconnect decision straight off the preserved reason instead of
+        // the stale read. A
         // session that successfully reconnected has no carried reason, so
         // a live read on it always re-derives a fresh class below: the
         // carry only holds the class WHILE we are still failing to
@@ -968,13 +988,15 @@ where
             carried
         } else {
             'inner: loop {
-                if shutdown.load(Ordering::Relaxed) {
-                    break 'session;
-                }
-
                 // --- Phase 1: Try to read a frame (short blocking read) ---
-                match read_frame_into_with_stall_timeout(&mut reader, &mut frame_buf, read_timeout)
+                let mut frames = UntilShutdown {
+                    reader: &mut reader,
+                    shutdown: &shutdown,
+                };
+                match read_frame_into_with_stall_timeout(&mut frames, &mut frame_buf, read_timeout)
                 {
+                    // Falls through to the drain, which sends what is queued and STOP.
+                    Err(_) if shutdown.load(Ordering::Relaxed) => {}
                     Ok(FrameRead::SkippedUnknown) => {
                         // An unknown-code frame was consumed to stay aligned.
                         // Don't advance `last_frame_at` (an unknown frame is not
@@ -1071,13 +1093,10 @@ where
                         }
 
                         // A permanent disconnect decided by the decoder ends
-                        // this session: it sets `shutdown`, and the reason is
-                        // one `reconnect_delay` will not retry, so the loop
-                        // leaves through the shutdown check above without
-                        // entering the reconnect decision. That check cannot
-                        // tell a server-initiated end from a user-initiated
-                        // one, so the terminal event is published here, where
-                        // the reason is still in hand. Without it a consumer
+                        // this session: the reason is one `reconnect_delay`
+                        // will not retry, so the loop leaves without entering
+                        // the reconnect decision, and the terminal event is
+                        // published here. Without it a consumer
                         // reads the session as still trying, for ever. It is
                         // published after the `Disconnected` it follows from,
                         // because nothing may follow the terminal event.
@@ -1112,6 +1131,7 @@ where
                         }
                         if let Some(session_drop) = permanent_drop {
                             publish_exhausted!(session_drop, 0);
+                            break 'session;
                         }
                     }
                     Ok(FrameRead::Eof) => {
@@ -1210,6 +1230,13 @@ where
                 // The frames leave together in one write at the end of the
                 // drain, so a subscribe over a whole option chain is a few
                 // sends rather than one per contract.
+                //
+                // The flag alone ends the session too: it is raised before
+                // `Shutdown` is queued, and a full channel refuses `Shutdown`.
+                // It is read before the drain, so the drain has every frame
+                // queued ahead of it.
+                let closing = shutdown.load(Ordering::Acquire);
+                let mut stop_framed = false;
                 let framed = loop {
                     match cmd_rx.try_recv() {
                         Ok(IoCommand::WriteFrame { code, payload }) => {
@@ -1218,24 +1245,16 @@ where
                                 break Err(e);
                             }
                         }
-                        Ok(IoCommand::Shutdown) => {
-                            let stop_payload = protocol::build_stop_payload();
-                            if let Err(e) = write_raw_frame_no_flush(
-                                &mut outbound,
-                                StreamMsgType::Stop,
-                                &stop_payload,
-                            ) {
-                                break Err(e);
-                            }
+                        Err(std_mpsc::TryRecvError::Empty) if !closing => break Ok(()),
+                        Ok(IoCommand::Shutdown) | Err(_) => {
                             tracing::debug!("sending STOP, I/O thread exiting");
                             shutdown.store(true, Ordering::Release);
-                            break Ok(());
-                        }
-                        Err(std_mpsc::TryRecvError::Empty) => break Ok(()),
-                        Err(std_mpsc::TryRecvError::Disconnected) => {
-                            tracing::debug!("command channel disconnected, I/O thread exiting");
-                            shutdown.store(true, Ordering::Release);
-                            break Ok(());
+                            stop_framed = true;
+                            break write_raw_frame_no_flush(
+                                &mut outbound,
+                                StreamMsgType::Stop,
+                                &protocol::build_stop_payload(),
+                            );
                         }
                     }
                 };
@@ -1246,7 +1265,7 @@ where
                         // all the same, since silence would mask a half-closed
                         // socket or a full kernel buffer.
                         tracing::warn!(error = %e, "failed to send STOP frame on shutdown");
-                        continue 'inner;
+                        break 'session;
                     }
                     // A steady-state write failure means the socket's
                     // write side is broken. Reading on never recovers
@@ -1275,6 +1294,9 @@ where
                     }
                     authenticated.store(false, Ordering::Release);
                     break 'inner (reason, cause);
+                }
+                if stop_framed {
+                    break 'session;
                 }
             }
         }; // end inner read loop (yields the session's reason + cause)
@@ -1429,7 +1451,7 @@ where
                 // default stable window governs the reset cadence.
                 reconnect_state.maybe_reset_after_stable(&ReconnectAttemptLimits::default());
                 let attempt = reconnect_state.record(ReconnectAttemptClass::Transient);
-                let decision = custom_decision_or_shutdown(f, reason, attempt, &shutdown);
+                let decision = custom_decision_or_shutdown(f, reason, attempt, &cmd_rx, &shutdown);
                 if shutdown.load(Ordering::Relaxed) {
                     break 'session;
                 }
@@ -1490,20 +1512,24 @@ where
         // `shutdown()` raised mid-cooldown wakes the thread within
         // ~100 ms instead of parking it for a full rate-limited
         // 130 s+ delay.
-        sleep_until_or_shutdown(delay, &shutdown);
-
-        if shutdown.load(Ordering::Relaxed) {
-            break 'session;
-        }
-
-        // Discard commands queued against the dead session BEFORE
-        // dialling the new one: stale heartbeats would land on a
-        // fresh peer as a meaningless inbound burst, and stale
-        // subscribe frames would duplicate the paced replay below
-        // (the subscription sets are the source of truth for replay).
-        // `Shutdown` is the one command that must survive the drain.
-        if drain_stale_queued_writes(&cmd_rx, &shutdown) {
-            break 'session;
+        //
+        // Commands queued against the dead session are discarded all
+        // along: stale heartbeats would land on a fresh peer as a
+        // meaningless inbound burst, stale subscribe frames would
+        // duplicate the paced replay below (the subscription sets are
+        // the source of truth for replay), and a full queue would block
+        // the callers that go on changing those sets. `Shutdown` is the
+        // one command that must survive.
+        let dial_at = Instant::now() + delay;
+        loop {
+            if drain_stale_queued_writes(&cmd_rx, &shutdown) || shutdown.load(Ordering::Relaxed) {
+                break 'session;
+            }
+            let left = dial_at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            sleep_until_or_shutdown(left.min(Duration::from_millis(100)), &shutdown);
         }
 
         // --- Attempt new TLS connection and re-authenticate ---
@@ -1516,15 +1542,13 @@ where
                 .iter()
                 .map(|(host, port)| (host.as_str(), *port))
                 .collect();
-            // The write timeout shares the read timeout's budget: both
-            // bound a single unacknowledged transport operation during the
-            // reconnect window, so the re-auth write cannot wedge the I/O
-            // thread against a peer that has stopped draining its socket.
+            // Bounded, so the re-auth write cannot wedge the I/O thread
+            // against a peer that has stopped draining its socket.
             connection::connect_to_servers(
                 &ordered,
                 connect_timeout,
-                read_timeout,
-                read_timeout,
+                step_timeout,
+                step_timeout,
                 keepalive,
                 &shutdown,
             )
@@ -1582,7 +1606,7 @@ where
         let login_result = match wait_for_login(
             &mut new_stream,
             &mut reconnect_pending_control,
-            read_timeout,
+            step_timeout,
             Some(&shutdown),
         ) {
             Ok(r) => r,
@@ -2110,6 +2134,7 @@ fn custom_decision_or_shutdown(
     policy: &Arc<dyn Fn(RemoveReason, u32) -> Option<Duration> + Send + Sync>,
     reason: RemoveReason,
     attempt: u32,
+    cmd_rx: &std_mpsc::Receiver<IoCommand>,
     shutdown: &AtomicBool,
 ) -> Option<Duration> {
     const SLICE: Duration = Duration::from_millis(100);
@@ -2127,7 +2152,11 @@ fn custom_decision_or_shutdown(
     loop {
         match rx.recv_timeout(SLICE) {
             Ok(decision) => return decision,
-            Err(std_mpsc::RecvTimeoutError::Timeout) if !shutdown.load(Ordering::Relaxed) => {}
+            // As in the cooldown, a full queue must not block the callers, one of
+            // which the decision may be waiting for.
+            Err(std_mpsc::RecvTimeoutError::Timeout)
+                if !drain_stale_queued_writes(cmd_rx, shutdown)
+                    && !shutdown.load(Ordering::Relaxed) => {}
             Err(_) => return None,
         }
     }
@@ -3264,11 +3293,13 @@ mod tests {
     fn custom_decision_yields_to_shutdown() {
         let answers: Arc<dyn Fn(RemoveReason, u32) -> Option<Duration> + Send + Sync> =
             Arc::new(|_, _| Some(Duration::from_millis(7)));
+        let (_commands, cmd_rx) = std_mpsc::sync_channel(1);
         assert_eq!(
             custom_decision_or_shutdown(
                 &answers,
                 RemoveReason::ServerRestarting,
                 1,
+                &cmd_rx,
                 &AtomicBool::new(false)
             ),
             Some(Duration::from_millis(7))
@@ -3286,8 +3317,13 @@ mod tests {
             signaller.store(true, Ordering::Release);
         });
         let start = Instant::now();
-        let decision =
-            custom_decision_or_shutdown(&stalls, RemoveReason::ServerRestarting, 1, &shutdown);
+        let decision = custom_decision_or_shutdown(
+            &stalls,
+            RemoveReason::ServerRestarting,
+            1,
+            &cmd_rx,
+            &shutdown,
+        );
         let elapsed = start.elapsed();
         signal_thread.join().expect("signal thread joins");
         assert_eq!(decision, None);

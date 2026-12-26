@@ -7,7 +7,7 @@ description: Automatic reconnect policy and the counters that tell you a stream 
 
 ## Automatic reconnection
 
-A dropped streaming connection recovers by itself: the client reconnects with exponential backoff and jitter, re-subscribes everything you had installed (paced in bursts so a recovering server is not flooded), and reports progress through `reconnecting` / `reconnected` [events](/streaming/events). Rate-limited drops honor the server's cooldown in full; a session that runs cleanly for the stable window earns its full retry budget back.
+A dropped streaming connection recovers by itself: the client reconnects with exponential backoff and jitter, re-subscribes everything you had installed (paced in bursts so a recovering server is not flooded), and reports progress through `reconnecting` / `reconnected` [events](/streaming/events). You can subscribe and unsubscribe meanwhile: the change takes effect once the connection is back. Rate-limited drops honor the server's cooldown in full; a session that runs cleanly for the stable window earns its full retry budget back.
 
 If recovery stops (budget exhausted, a permanent disconnect reason, or a `manual` policy), a terminal `reconnects_exhausted` event fires with the reason and attempt count:
 

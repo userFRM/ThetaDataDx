@@ -46,7 +46,6 @@ pub mod protocol;
 pub(crate) mod ring;
 mod session;
 
-pub use self::decode::UNRESOLVED_CONTRACT_SYMBOL_PREFIX;
 use self::events::IoCommand;
 pub use self::events::{DisconnectCause, StreamControl, StreamData, StreamEvent};
 use self::io_loop::{LoginResult, io_loop, ping_loop, wait_for_login};
@@ -948,8 +947,8 @@ pub struct StreamingClient {
     /// backpressure decision race-free.
     cmd_tx: Mutex<std_mpsc::SyncSender<IoCommand>>,
     /// How long a subscribe or unsubscribe waits for room in a full command
-    /// channel: the read timeout, past which an I/O thread that has taken no
-    /// commands has also read nothing and declared the session dead.
+    /// channel: as long as a handshake or a login may keep the I/O thread from
+    /// taking any.
     command_queue_wait: Duration,
     /// Handle to the I/O thread (blocking TLS read + write drain).
     io_handle: Option<JoinHandle<()>>,
@@ -1224,9 +1223,7 @@ impl StreamingClient {
         let read_timeout = Duration::from_millis(read_timeout_ms);
         // The write deadline bounds the TLS handshake, the credentials write
         // and every steady-state ping/subscribe write.
-        // It shares the read timeout's budget: both bound a single
-        // unacknowledged transport operation during the connect window.
-        let write_timeout = read_timeout;
+        let step_timeout = protocol::step_timeout(read_timeout);
         // The initial dial runs synchronously inside the caller's `connect`
         // before any client (and thus any Drop) exists, so there is no
         // shutdown flag to observe yet; pass a never-set one. The
@@ -1234,8 +1231,8 @@ impl StreamingClient {
         let (stream, server_addr) = connection::connect_to_servers(
             &borrowed,
             connect_timeout,
-            read_timeout,
-            write_timeout,
+            step_timeout,
+            step_timeout,
             keepalive,
             &AtomicBool::new(false),
         )?;
@@ -1317,7 +1314,12 @@ impl StreamingClient {
         // flag exists yet (the I/O thread is not spawned), so the handshake is
         // bounded by the socket timeouts alone. The reconnect path, which runs
         // on the I/O thread, passes its shutdown flag.
-        let login_result = wait_for_login(&mut stream, &mut pending_control, read_timeout, None)?;
+        let login_result = wait_for_login(
+            &mut stream,
+            &mut pending_control,
+            protocol::step_timeout(read_timeout),
+            None,
+        )?;
 
         let permissions = match login_result {
             LoginResult::Success(permissions) => {
@@ -1621,7 +1623,7 @@ impl StreamingClient {
 
         Ok(StreamingClient {
             cmd_tx: Mutex::new(cmd_tx),
-            command_queue_wait: read_timeout,
+            command_queue_wait: protocol::step_timeout(read_timeout),
             io_handle: Some(io_handle),
             ping_handle: Some(ping_handle),
             poller_state: Mutex::new(Some(PollerState {
@@ -2344,7 +2346,7 @@ impl StreamingClient {
         sec_type: crate::tdbe::types::enums::SecType,
         unsubscribe: bool,
     ) -> Result<(), Error> {
-        self.check_connected()?;
+        self.check_not_ended()?;
         // Reject a subscribe to a pair with no upstream full-stream broadcast
         // before allocating a req_id, emitting a frame, or tracking the
         // subscription for reconnect replay. Such a subscribe is accepted on
@@ -2461,7 +2463,7 @@ impl StreamingClient {
     /// Per-contract subscribe wire emission.
     fn send_sub_contract(&self, kind: SubscriptionKind, contract: &Contract) -> Result<(), Error> {
         contract.validate()?;
-        self.check_connected()?;
+        self.check_not_ended()?;
 
         let req_id = wire_req_id(self.next_req_id.fetch_add(1, Ordering::Relaxed));
         let payload = build_subscribe_payload(req_id, contract)?;
@@ -2508,7 +2510,7 @@ impl StreamingClient {
         contract: &Contract,
     ) -> Result<(), Error> {
         contract.validate()?;
-        self.check_connected()?;
+        self.check_not_ended()?;
 
         let req_id = wire_req_id(self.next_req_id.fetch_add(1, Ordering::Relaxed));
         let payload = build_subscribe_payload(req_id, contract)?;
@@ -2753,18 +2755,23 @@ impl StreamingClient {
         }
     }
 
-    /// Verify connection is live before sending.
-    fn check_connected(&self) -> Result<(), Error> {
+    /// Refuse a command once the client is shut down or has given up on the
+    /// connection: nothing would apply it.
+    ///
+    /// While the connection is down and coming back, a subscribe or an
+    /// unsubscribe is taken, as by the terminal: it changes the tracked set,
+    /// and the reconnect subscribes that set.
+    fn check_not_ended(&self) -> Result<(), Error> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(Error::Stream {
                 kind: crate::error::StreamErrorKind::Disconnected,
                 message: "client is shut down".to_string(),
             });
         }
-        if !self.authenticated.load(Ordering::Acquire) {
+        if self.reconnects_exhausted() {
             return Err(Error::Stream {
                 kind: crate::error::StreamErrorKind::Disconnected,
-                message: "not authenticated".to_string(),
+                message: "the connection is down and will not be retried".to_string(),
             });
         }
         Ok(())
@@ -3130,7 +3137,7 @@ impl StreamingClient {
     /// one attempt with the subscription lock held and rolls a refused attempt
     /// back before it returns (see `io_loop::track_inflight_subscribe`), so the
     /// wait happens here, between attempts, with no lock held. It ends once
-    /// the I/O thread has made room, when the client stops being connected, or
+    /// the I/O thread has made room, when the client is shut down, or
     /// after [`Self::command_queue_wait`].
     fn send_frame_waiting_for_room(
         &self,
@@ -3155,7 +3162,7 @@ impl StreamingClient {
                 return result;
             }
             thread::sleep(COMMAND_QUEUE_RETRY);
-            self.check_connected()?;
+            self.check_not_ended()?;
         }
     }
 }
@@ -3255,7 +3262,8 @@ impl Drop for StreamingClient {
         // typically a binding-owned dispatcher thread running
         // `next_event` / `for_each` — observes that and exits.
         //
-        // If `Drop` is running on the I/O thread itself, or on the
+        // If `Drop` is running on the I/O or ping thread itself (Python's
+        // garbage collector can run on either while it logs), or on the
         // binding's dispatcher thread that the user callback called
         // back into, joining the I/O handle inline would block the
         // very thread cleanup needs to complete on — a self-join
@@ -3286,7 +3294,8 @@ impl Drop for StreamingClient {
         let ping_handle = self.ping_handle.take();
         let io_handle = self.io_handle.take();
         let io_handle_thread_id = io_handle.as_ref().map(|h| h.thread().id());
-        let self_join = io_handle_thread_id == Some(cur) || consumer_id == Some(cur);
+        let ping_thread_id = ping_handle.as_ref().map(|h| h.thread().id());
+        let self_join = [io_handle_thread_id, ping_thread_id, consumer_id].contains(&Some(cur));
 
         if self_join {
             // Detach onto a fresh thread so the consumer / I/O thread is
@@ -3549,7 +3558,7 @@ mod full_stream_guard_tests {
     /// `subscribe` boundary with a configuration error, and the rejected
     /// subscription is never tracked — so the reconnect path has nothing to
     /// replay. Uses the test-only authenticated harness so the guard (which
-    /// runs after `check_connected`) is exercised on the real subscribe path.
+    /// runs after `check_not_ended`) is exercised on the real subscribe path.
     #[test]
     fn subscribe_rejects_full_index_and_does_not_track_it() {
         let client = StreamingClient::for_self_join_test(
@@ -5065,7 +5074,7 @@ mod command_queue_tests {
 
 #[cfg(test)]
 mod live_session_tests {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::time::Duration;
@@ -5090,8 +5099,8 @@ mod live_session_tests {
         nibbles.chunks(2).map(|n| n[0] << 4 | n[1]).collect()
     }
 
-    /// Logs a client in, sends it the frames and closes.
-    fn serve(listener: &TcpListener, frames: &[(StreamMsgType, Vec<u8>)]) {
+    /// Takes a client and logs it in.
+    fn log_in(listener: &TcpListener) -> StreamOwned<ServerConnection, TcpStream> {
         let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![CERT.into()], PrivateKeyDer::Pkcs8(KEY.into()))
@@ -5104,12 +5113,18 @@ mod live_session_tests {
             .read_exact(&mut vec![0; usize::from(header[0])])
             .unwrap();
         write_raw_frame(&mut stream, StreamMsgType::Metadata, b"STOCK.PRO").unwrap();
+        stream
+    }
+
+    /// Logs a client in, sends it the frames and closes.
+    fn serve(listener: &TcpListener, frames: &[(StreamMsgType, Vec<u8>)]) {
+        let mut stream = log_in(listener);
         for (code, payload) in frames {
             write_raw_frame(&mut stream, *code, payload).unwrap();
         }
     }
 
-    fn connect(socket: TcpStream) -> StreamingClient {
+    fn connect(socket: TcpStream, policy: ReconnectPolicy) -> StreamingClient {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(CERT)).unwrap();
         let config = ClientConfig::builder()
@@ -5125,7 +5140,7 @@ mod live_session_tests {
             ring_size: 64,
             wait_strategy: ring::AdaptiveWaitStrategy::low_latency(),
             consumer_cpu: None,
-            policy: ReconnectPolicy::Manual,
+            policy,
             wait_ms: 1_000,
             wait_max_ms: 1_000,
             wait_rate_limited_ms: 1_000,
@@ -5174,7 +5189,7 @@ mod live_session_tests {
         let mut seen = Vec::new();
         std::thread::scope(|scope| {
             scope.spawn(|| serve(&listener, &frames));
-            let client = connect(socket);
+            let client = connect(socket, ReconnectPolicy::Manual);
             while let Some(event) = client.next_event().unwrap() {
                 match event {
                     StreamEvent::Data(StreamData::Ohlcvc {
@@ -5201,5 +5216,134 @@ mod live_session_tests {
                 ("trade", 206.7, 0.0, 0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_subscription_changed_while_the_connection_is_down_counts_after_it() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(&listener, &[]));
+            // The policy decides when told to, and then for a minute from now, so
+            // the connection stays down.
+            let (decide, decided) = std_mpsc::channel::<()>();
+            let decided = Mutex::new(decided);
+            let minute = Arc::new(move |_, _| {
+                let _ = decided.lock().unwrap().recv();
+                Some(Duration::from_secs(60))
+            });
+            let client = connect(socket, ReconnectPolicy::Custom(minute));
+            client.subscribe(Contract::stock("AAPL").trade()).unwrap();
+            while client.is_authenticated() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            client.subscribe(Contract::stock("MSFT").trade()).unwrap();
+            client.unsubscribe(Contract::stock("AAPL").trade()).unwrap();
+            let tracked: Vec<_> = client
+                .active_subscriptions()
+                .into_iter()
+                .map(|(_, contract)| contract.symbol.to_string())
+                .collect();
+            assert_eq!(tracked, ["MSFT"]);
+            // More changes than the command queue holds, none of them waiting: once
+            // while the policy decides and once in the minute after.
+            for _ in 0..2 {
+                let started = std::time::Instant::now();
+                for _ in 0..=CMD_CHANNEL_CAPACITY {
+                    client.subscribe(Contract::stock("MSFT").trade()).unwrap();
+                }
+                assert!(started.elapsed() < Duration::from_secs(5));
+                let _ = decide.send(());
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
+
+    #[test]
+    fn a_client_closes_at_once_in_the_middle_of_a_frame() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            let (closed, until_closed) = std_mpsc::channel::<()>();
+            let listener = &listener;
+            scope.spawn(move || {
+                let mut stream = log_in(listener);
+                // Two of the four bytes the frame announces.
+                stream
+                    .write_all(&[4, StreamMsgType::Ping as u8, 0, 0])
+                    .unwrap();
+                let _ = until_closed.recv();
+            });
+            let client = connect(socket, ReconnectPolicy::Manual);
+            std::thread::sleep(Duration::from_millis(200));
+            let started = std::time::Instant::now();
+            drop(client);
+            drop(closed);
+            assert!(started.elapsed() < Duration::from_secs(5));
+        });
+    }
+
+    #[test]
+    fn a_client_closed_on_a_quiet_session_sends_what_is_queued_and_stop() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // The flag is raised before the command is queued, and the I/O thread may
+        // see it alone.
+        for flag_alone in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let codes = std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let mut stream = log_in(&listener);
+                    let (mut codes, mut header) = (Vec::new(), [0; 2]);
+                    while stream.read_exact(&mut header).is_ok() {
+                        codes.push(header[1]);
+                        let mut payload = vec![0; usize::from(header[0])];
+                        stream.read_exact(&mut payload).unwrap();
+                    }
+                    codes
+                });
+                let client = connect(socket, ReconnectPolicy::Manual);
+                client.subscribe(Contract::stock("AAPL").trade()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                client.unsubscribe(Contract::stock("AAPL").trade()).unwrap();
+                if flag_alone {
+                    client.shutdown.store(true, Ordering::Release);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                drop(client);
+                server.join().unwrap()
+            });
+            let last = [StreamMsgType::RemoveTrade as u8, StreamMsgType::Stop as u8];
+            assert!(codes.ends_with(&last), "flag alone {flag_alone}: {codes:?}");
+        }
+    }
+
+    #[test]
+    fn a_client_that_has_given_up_refuses_a_subscription() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(&listener, &[]));
+            let client = connect(socket, ReconnectPolicy::Manual);
+            // Ends when the I/O thread does, so the event is behind it.
+            let mut gave_up = false;
+            while let Some(event) = client.next_event().unwrap() {
+                if let StreamEvent::Control(StreamControl::ReconnectsExhausted { .. }) = event {
+                    gave_up = true;
+                    let answer = client.subscribe(Contract::stock("AAPL").trade());
+                    assert!(answer.is_err());
+                }
+            }
+            assert!(gave_up);
+        });
     }
 }

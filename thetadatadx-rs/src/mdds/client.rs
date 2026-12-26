@@ -105,7 +105,7 @@ pub struct MarketDataClient {
     /// Semaphore limiting concurrent in-flight gRPC requests.
     ///
     /// Sized like the channel pool: `market_data.max_concurrent_requests`
-    /// when set, else the account's tier allowance from the auth
+    /// when set, else the account's allowance from the auth
     /// response (see `effective_pool_size`). The server enforces the
     /// account's real concurrent-request allowance; a client that fires
     /// past it sees `ResourceExhausted`, which the retry shell backs off
@@ -120,6 +120,8 @@ pub struct MarketDataClient {
     options_tier: Option<SubscriptionTier>,
     indices_tier: Option<SubscriptionTier>,
     interest_rate_tier: Option<SubscriptionTier>,
+    /// When the account was created, as the auth response writes it.
+    account_created: Option<String>,
 }
 
 // ── Infrastructure (not generated — these are session/transport methods, not ThetaData endpoints) ──
@@ -249,6 +251,7 @@ impl MarketDataClient {
             options_tier,
             indices_tier,
             interest_rate_tier,
+            account_created: auth_resp.user.and_then(|u| u.created),
         })
     }
 
@@ -439,6 +442,14 @@ impl MarketDataClient {
         self.interest_rate_tier
     }
 
+    /// When the account was created, an ISO 8601 timestamp, or `None` when the
+    /// auth response does not say. The local server picks its JSON shape by it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn account_created(&self) -> Option<&str> {
+        self.account_created.as_deref()
+    }
+
     /// Test-only constructor that bypasses the Nexus auth handshake.
     ///
     /// Gated behind the private `__test-helpers` feature flag so the
@@ -479,6 +490,7 @@ impl MarketDataClient {
             options_tier: None,
             indices_tier: None,
             interest_rate_tier: None,
+            account_created: None,
         }
     }
 }
@@ -487,13 +499,12 @@ impl MarketDataClient {
 ///
 /// - `max_concurrent_requests = Some(n)` uses `n` verbatim. There is no
 ///   client-side cap: the server enforces the account's real allowance,
-///   so an account boosted above its base tier (e.g. 32 concurrent)
-///   sets 32 and actually runs 32 wide. A pool sized past the allowance
+///   so 32 actually runs 32 wide. A pool sized past the allowance
 ///   is safe — the excess requests surface as `ResourceExhausted`,
 ///   which the retry shell backs off and replays.
-/// - `None` (the default) sizes the pool to the account's subscription
-///   tier from the auth response — the tier's base allowance (Free 1 /
-///   Value 2 / Standard 4 / Pro 8).
+/// - `None` (the default) sizes the pool to the account's allowance from the
+///   auth response: its tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus
+///   the additional requests it carries.
 /// - No tier on the auth response either (anonymous channel, dev
 ///   harness) → `DEFAULT_POOL_SIZE`.
 ///
@@ -682,6 +693,8 @@ mod pool_size_tests {
                 options_subscription: None,
                 indices_subscription: None,
                 interest_rate_subscription: None,
+                additional_concurrent_requests: None,
+                created: None,
             }),
             session_created: None,
         }
@@ -696,6 +709,12 @@ mod pool_size_tests {
         let config = DirectConfig::production_defaults();
         for (sub_byte, expected) in [(0, 1), (1, 2), (2, 4), (3, 8)] {
             let auth = auth_with_tier(Some(sub_byte));
+            assert_eq!(effective_pool_size(&config, &auth), expected);
+        }
+        // An account's additional requests come on top of its tier's.
+        for (additional, expected) in [(5, 13), (0, 8), (-1, 8)] {
+            let mut auth = auth_with_tier(Some(3));
+            auth.user.as_mut().unwrap().additional_concurrent_requests = Some(additional);
             assert_eq!(effective_pool_size(&config, &auth), expected);
         }
     }

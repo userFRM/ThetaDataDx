@@ -86,9 +86,10 @@ pub struct DeltaState {
     pub(super) bars: FxHashMap<i32, Bar>,
     /// Reusable scratch buffer for FIT decoding, avoiding per-tick allocation.
     alloc_buf: Vec<i32>,
-    /// Set after `decode_tick` to indicate the last row was a DATE marker.
-    /// Callers use this to distinguish normal DATE skips from corrupt payloads.
-    pub(super) last_was_date: bool,
+    /// Set after `decode_tick` when the last row was well formed but is not
+    /// delivered: a DATE marker, or a row `shape_for` turned away. Callers use
+    /// this to tell it from a corrupt payload.
+    pub(super) last_skipped: bool,
     /// Timestamp of last STOP (market close) signal. Used to suppress
     /// "unknown `contract_id`" warnings for 5 seconds after STOP;
     /// stale ticks are expected during teardown.
@@ -103,6 +104,11 @@ pub struct DeltaState {
 /// terminal-derived behaviour, not an SDK invention.
 const STOP_SUPPRESS_DURATION: Duration = Duration::from_secs(5);
 
+/// Whether `last_stop` is recent enough to expect stale ticks.
+pub(super) fn in_stop_suppression_window(last_stop: Option<Instant>) -> bool {
+    last_stop.is_some_and(|stop| stop.elapsed() < STOP_SUPPRESS_DURATION)
+}
+
 impl DeltaState {
     #[doc(hidden)]
     pub fn new() -> Self {
@@ -112,7 +118,7 @@ impl DeltaState {
             prev: FxHashMap::default(),
             bars: FxHashMap::default(),
             alloc_buf: vec![0i32; MAX_DATA_FIELDS + 1],
-            last_was_date: false,
+            last_skipped: false,
             last_stop: None,
         }
     }
@@ -129,13 +135,7 @@ impl DeltaState {
     pub fn clear(&mut self) {
         self.prev.clear();
         self.bars.clear();
-        self.last_was_date = false;
-    }
-
-    /// Whether we are within the post-STOP suppression window.
-    pub(super) fn is_in_stop_suppression_window(&self) -> bool {
-        self.last_stop
-            .is_some_and(|t| t.elapsed() < STOP_SUPPRESS_DURATION)
+        self.last_skipped = false;
     }
 
     /// Decode FIT payload and apply delta decompression.
@@ -158,44 +158,24 @@ impl DeltaState {
     /// separate ones here decodes each against a row the server has moved
     /// past.
     ///
-    /// Returns `Some(contract_id)` on success, or `None`
-    /// when the payload is empty or the FIT row is a DATE marker. Sets
-    /// `self.last_was_date` so callers can distinguish DATE markers from
-    /// corrupt payloads.
-    pub(super) fn decode_tick(
-        &mut self,
-        baseline: Baseline,
-        msg_code: u8,
-        payload: &[u8],
-        expected_fields: usize,
-        out: &mut TickFields,
-    ) -> Option<i32> {
-        self.decode_tick_with(msg_code, payload, out, |_| (baseline, expected_fields))
-            .map(|(contract_id, _)| contract_id)
-    }
-
-    /// Decode a FIT payload whose shape depends on the contract it names.
+    /// `shape_for` receives the decoded `contract_id` and the number of tick
+    /// fields the row carries, and returns the contract, the baseline the
+    /// stream accumulates onto and the field count of its shape. Market value
+    /// carries the eleven-field quote layout for a stock or an option and the
+    /// eight-field trade layout for an index, as the terminal routes it, so
+    /// the shape is known only once the row has been read. `None` turns the
+    /// row away before it can change a baseline.
     ///
-    /// `shape_for` receives the decoded `contract_id` and returns the baseline
-    /// the stream accumulates onto and the field count its rows carry. Every
-    /// stream but market value has one shape, and passes a closure that
-    /// ignores the id; market value carries the eleven-field quote layout for
-    /// a stock or an option and the eight-field trade layout for an index, as
-    /// the terminal routes it, so it cannot know its width until the row has
-    /// been read.
-    ///
-    /// Returns `Some((contract_id, baseline))`.
-    pub(super) fn decode_tick_with<F>(
+    /// Returns `None` when nothing is to be delivered: the payload is empty or
+    /// corrupt, or `self.last_skipped` is set.
+    pub(super) fn decode_tick<C>(
         &mut self,
         msg_code: u8,
         payload: &[u8],
         out: &mut TickFields,
-        shape_for: F,
-    ) -> Option<(i32, Baseline)>
-    where
-        F: FnOnce(i32) -> (Baseline, usize),
-    {
-        self.last_was_date = false;
+        shape_for: impl FnOnce(i32, usize) -> Option<(C, Baseline, usize)>,
+    ) -> Option<(i32, C, Baseline)> {
+        self.last_skipped = false;
 
         if payload.is_empty() {
             return None;
@@ -220,7 +200,7 @@ impl DeltaState {
 
         if reader.is_date {
             // DATE marker row -- skip (no user-visible data).
-            self.last_was_date = true;
+            self.last_skipped = true;
             return None;
         }
 
@@ -232,7 +212,11 @@ impl DeltaState {
         // resolves from: market value carries a different layout for an index
         // than for anything else.
         let contract_id = self.alloc_buf[0];
-        let (baseline, expected_fields) = shape_for(contract_id);
+        let tick_n = n.saturating_sub(1);
+        let Some((contract, baseline, expected_fields)) = shape_for(contract_id, tick_n) else {
+            self.last_skipped = true;
+            return None;
+        };
 
         // Copy tick data (alloc[1..]) into the caller-owned stack buffer.
         // The slot count is bounded by MAX_DATA_FIELDS at the type level —
@@ -244,7 +228,6 @@ impl DeltaState {
         // contract_id): the first field (contract_id) is skipped, and deltas
         // from `firstData[1..]` accumulate onto `data[0..]`:
         //   for i in 1..len { data[i - 1] = firstData[i] + data[i - 1]; }
-        let tick_n = n.saturating_sub(1);
 
         if tick_n > expected_fields {
             tracing::warn!(
@@ -314,7 +297,7 @@ impl DeltaState {
             }
         }
 
-        Some((contract_id, baseline))
+        Some((contract_id, contract, baseline))
     }
 
     /// Distinct-row count of the per-session baseline map, exposed for
@@ -322,6 +305,22 @@ impl DeltaState {
     #[cfg(test)]
     pub(super) fn state_sizes(&self) -> usize {
         self.prev.len()
+    }
+}
+
+#[cfg(test)]
+impl DeltaState {
+    /// [`Self::decode_tick`] for a stream that has one shape.
+    pub(super) fn decode_shape(
+        &mut self,
+        baseline: Baseline,
+        msg_code: u8,
+        payload: &[u8],
+        fields: usize,
+        out: &mut TickFields,
+    ) -> Option<i32> {
+        self.decode_tick(msg_code, payload, out, |_, _| Some(((), baseline, fields)))
+            .map(|(contract_id, (), _)| contract_id)
     }
 }
 
@@ -387,7 +386,7 @@ mod tests {
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
         assert!(
             state
-                .decode_tick(Baseline::Trade, TRADE_CODE, &narrow, TRADE_FIELDS, &mut out)
+                .decode_shape(Baseline::Trade, TRADE_CODE, &narrow, TRADE_FIELDS, &mut out)
                 .is_none(),
             "a narrow first row must decode to None"
         );
@@ -402,7 +401,7 @@ mod tests {
         // trap the key.
         let good = encode_row(&[cid, 34_200_001, 12_346, 51, 6, 5_500_100, 57, 6, 20_250_428]);
         let contract_id = state
-            .decode_tick(Baseline::Trade, TRADE_CODE, &good, TRADE_FIELDS, &mut out)
+            .decode_shape(Baseline::Trade, TRADE_CODE, &good, TRADE_FIELDS, &mut out)
             .expect("a correct-width row must decode after a rejected narrow row");
         assert_eq!(contract_id, cid);
         assert_eq!(out[0], 34_200_001, "field 0 decodes from the clean re-seed");
@@ -422,7 +421,7 @@ mod tests {
         let payload = encode_row(&values);
 
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
-        let decoded = state.decode_tick(
+        let decoded = state.decode_shape(
             Baseline::Quote,
             QUOTE_CODE,
             &payload,
@@ -448,7 +447,7 @@ mod tests {
         payload.pop();
 
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
-        let decoded = state.decode_tick(
+        let decoded = state.decode_shape(
             Baseline::Quote,
             QUOTE_CODE,
             &payload,
@@ -460,7 +459,7 @@ mod tests {
             "a truncated row must decode to None, not a zero-filled tick"
         );
         assert!(
-            !state.last_was_date,
+            !state.last_skipped,
             "rejection is a decode failure, not a DATE skip"
         );
         // The reject path must not have cached any width/baseline.
@@ -473,7 +472,7 @@ mod tests {
         let payload = vec![0xCE, pack(1, 2)];
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
 
-        let decoded = state.decode_tick(
+        let decoded = state.decode_shape(
             Baseline::Quote,
             QUOTE_CODE,
             &payload,
@@ -483,7 +482,7 @@ mod tests {
 
         assert!(decoded.is_none(), "a truncated DATE marker must not decode");
         assert!(
-            !state.last_was_date,
+            !state.last_skipped,
             "a truncated DATE marker is corrupt input, not a benign DATE skip"
         );
         assert_eq!(state.state_sizes(), 0, "no prev baseline cached");
@@ -504,7 +503,7 @@ mod tests {
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
         assert!(
             state
-                .decode_tick(
+                .decode_shape(
                     Baseline::Quote,
                     QUOTE_CODE,
                     &truncated,
@@ -519,7 +518,8 @@ mod tests {
         // a clean absolute tick with the full width, proving the earlier
         // truncated row left no stale state behind.
         let good = encode_row(&full);
-        let decoded = state.decode_tick(Baseline::Quote, QUOTE_CODE, &good, QUOTE_FIELDS, &mut out);
+        let decoded =
+            state.decode_shape(Baseline::Quote, QUOTE_CODE, &good, QUOTE_FIELDS, &mut out);
         let contract_id = decoded.expect("complete row decodes");
         assert_eq!(contract_id, cid);
         for (i, v) in (100..=110).enumerate() {
@@ -538,7 +538,7 @@ mod tests {
         let abs_payload = encode_row(&abs);
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
         state
-            .decode_tick(
+            .decode_shape(
                 Baseline::Quote,
                 QUOTE_CODE,
                 &abs_payload,
@@ -549,7 +549,7 @@ mod tests {
 
         // Delta row: contract_id then a single +5 change to field 0.
         let delta_payload = encode_row(&[cid, 5]);
-        let decoded = state.decode_tick(
+        let decoded = state.decode_shape(
             Baseline::Quote,
             QUOTE_CODE,
             &delta_payload,
@@ -584,7 +584,7 @@ mod tests {
 
         // The quote stream seeds the contract's baseline.
         state
-            .decode_tick(
+            .decode_shape(
                 Baseline::Quote,
                 QUOTE_CODE,
                 &encode_row(&abs),
@@ -595,7 +595,7 @@ mod tests {
 
         // A market-value row for the same contract carries one changed field.
         let contract_id = state
-            .decode_tick(
+            .decode_shape(
                 Baseline::Quote,
                 MARKET_VALUE_CODE,
                 &encode_row(&[cid, 5]),
@@ -624,7 +624,7 @@ mod tests {
         let abs_payload = encode_row(&abs);
         let mut out: TickFields = [0; MAX_DATA_FIELDS];
         state
-            .decode_tick(
+            .decode_shape(
                 Baseline::Quote,
                 QUOTE_CODE,
                 &abs_payload,
@@ -639,7 +639,7 @@ mod tests {
         let too_wide_payload = encode_row(&too_wide);
         assert!(
             state
-                .decode_tick(
+                .decode_shape(
                     Baseline::Quote,
                     QUOTE_CODE,
                     &too_wide_payload,
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(state.state_sizes(), 1);
 
         let delta_payload = encode_row(&[cid, 5]);
-        let decoded = state.decode_tick(
+        let decoded = state.decode_shape(
             Baseline::Quote,
             QUOTE_CODE,
             &delta_payload,
