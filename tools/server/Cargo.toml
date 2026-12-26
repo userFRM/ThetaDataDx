@@ -29,6 +29,9 @@ path = "src/main.rs"
 thetadatadx = { package = "thetadatadx-rs", path = "../../thetadatadx-rs", features = ["config-file", "__internal"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 axum = { version = "0.8.9", features = ["ws"] }
+# `SinkExt` writes a burst of WebSocket messages with one flush. Already in the
+# tree through axum.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio = { version = "1.52.1", features = ["full"] }
 sonic-rs = "0.5.8"
 serde = { version = "1.0.228", features = ["derive"] }

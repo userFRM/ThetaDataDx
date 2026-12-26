@@ -38,9 +38,8 @@ use super::protocol::Contract;
 ///
 /// The sentinel's `symbol` carries the wire-internal contract id under
 /// the `__pending:` prefix (e.g. `"__pending:42"`). Production
-/// callbacks should NOT parse this prefix — it is a diagnostic payload
-/// that the WS bridge surfaces as `unresolved_contract_id` for
-/// operator visibility. SDK consumers identify contracts by
+/// callbacks should NOT parse this prefix — it is a diagnostic payload.
+/// SDK consumers identify contracts by
 /// `(symbol, expiration, right, strike)` per the removal of
 /// wire ids from public data events.
 #[derive(Debug, Clone)]

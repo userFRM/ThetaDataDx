@@ -4102,7 +4102,7 @@ paths:
             text/plain:
               schema:
                 type: string
-                enum: [CONNECTED, DISCONNECTED]
+                enum: [CONNECTED, UNVERIFIED, DISCONNECTED, ERROR]
 
   /v3/terminal/mdds/status:
     get:
@@ -4110,8 +4110,9 @@ paths:
       tags: [Terminal]
       summary: Market-data channel status (text/plain)
       description: |
-        Market-data channel health as the terminal's one-word `text/plain`
-        body.
+        The terminal's one-word `text/plain` body. Always `CONNECTED`: the
+        server starts only once it has signed in to the market-data service,
+        and this route does not follow a later outage.
       parameters: []
       responses:
         '200':
@@ -4120,7 +4121,7 @@ paths:
             text/plain:
               schema:
                 type: string
-                enum: [CONNECTED, DISCONNECTED]
+                enum: [CONNECTED]
 
 
 # ---------------------------------------------------------------------------

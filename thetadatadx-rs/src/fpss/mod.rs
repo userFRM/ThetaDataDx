@@ -115,7 +115,10 @@ use std::time::Duration;
 
 use crate::auth::Credentials;
 use crate::backoff::JitterMode;
-use crate::config::{ReconnectConfig, ReconnectPolicy, StreamingConfig, WaitMode};
+use crate::config::{
+    ReconnectAttemptClass, ReconnectAttemptLimits, ReconnectConfig, ReconnectPolicy,
+    StreamingConfig, WaitMode,
+};
 use crate::error::Error;
 use crate::tdbe::types::enums::{RemoveReason, SecType, StreamMsgType};
 
@@ -216,7 +219,7 @@ const COMMAND_QUEUE_RETRY: Duration = Duration::from_millis(1);
 #[non_exhaustive]
 pub enum StreamError {
     /// Could not connect to any FPSS server (TLS handshake failed, no
-    /// route, DNS failure, etc.).
+    /// route, DNS failure, etc.), or the server takes no login for now.
     #[error("connection refused: {0}")]
     ConnectionRefused(String),
 
@@ -229,7 +232,8 @@ pub enum StreamError {
     #[error("protocol error: {0}")]
     Protocol(String),
 
-    /// Server closed the connection.
+    /// Server closed the connection, or refused the account's login for a
+    /// reason that a retry does not change.
     #[error("disconnected: {0}")]
     Disconnected(String),
 
@@ -738,9 +742,9 @@ impl<'a> StreamingClientBuilder<'a> {
     /// # Errors
     ///
     /// Returns [`StreamError::ConnectionRefused`] if no host accepts the
-    /// TLS handshake, [`StreamError::AuthenticationFailed`] on login
-    /// failure, and other variants on protocol violations or
-    /// configuration validation errors.
+    /// TLS handshake or the server takes no login yet, as while it restarts,
+    /// [`StreamError::AuthenticationFailed`] on login failure, and other
+    /// variants on protocol violations or configuration validation errors.
     pub fn build(self) -> Result<StreamingClient, StreamError> {
         StreamingClient::connect(self.into_args()).map_err(StreamError::from)
     }
@@ -1341,12 +1345,17 @@ impl StreamingClient {
                         message: format!("FPSS server rejected login: {reason:?}"),
                     });
                 }
-                // A throttled login is the documented rate-limit error, so a
-                // caller backs off instead of redialling into the throttle.
-                let kind = if reason == RemoveReason::TooManyRequests {
-                    crate::error::StreamErrorKind::TooManyRequests
-                } else {
-                    crate::error::StreamErrorKind::Disconnected
+                let kind = match ReconnectAttemptLimits::class_for(reason) {
+                    // A throttled login is the documented rate-limit error, so
+                    // a caller backs off instead of redialling into the
+                    // throttle.
+                    Some(ReconnectAttemptClass::RateLimited) => {
+                        crate::error::StreamErrorKind::TooManyRequests
+                    }
+                    // A refusal that passes, such as a restarting server's: it
+                    // takes no login yet, unlike one that refuses the account.
+                    Some(_) => crate::error::StreamErrorKind::ConnectionRefused,
+                    None => crate::error::StreamErrorKind::Disconnected,
                 };
                 return Err(Error::Stream {
                     kind,

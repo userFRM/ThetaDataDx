@@ -294,6 +294,10 @@ pub fn read_frame_into<R: Read>(
     }
 }
 
+/// The code of the server's notice that it dropped packets for this
+/// connection, with their number as its payload.
+const DROP_MARKER: u8 = 55;
+
 /// Takes the per-stall read timeout from the caller instead of the
 /// parity-reference `READ_TIMEOUT_MS` default. The I/O loop threads the
 /// user-supplied [`crate::config::StreamingConfig::timeout_ms`] through this
@@ -333,11 +337,18 @@ pub fn read_frame_into_with_stall_timeout<R: Read>(
     // matches the terminal — the FIT decoder tolerates codes it does not
     // recognize) so a shutting-down I/O loop re-checks shutdown + liveness
     // between skips instead of spinning here; the caller reads again.
-    tracing::debug!(
-        code = code_byte,
-        payload_len,
-        "skipping unknown FPSS message code"
-    );
+    if let (DROP_MARKER, Ok(packets)) = (code_byte, <[u8; 4]>::try_from(buf.as_slice())) {
+        tracing::warn!(
+            packets = i32::from_be_bytes(packets),
+            "the streaming server dropped packets because this connection reads too slowly"
+        );
+    } else {
+        tracing::debug!(
+            code = code_byte,
+            payload_len,
+            "skipping unknown FPSS message code"
+        );
+    }
     Ok(FrameRead::SkippedUnknown)
 }
 
