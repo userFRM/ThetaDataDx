@@ -119,8 +119,23 @@ use arrow_schema::{DataType, Field, Schema as ArrowSchema};
 #[cfg(feature = "arrow")]
 use std::sync::Arc;
 
+#[cfg(any(feature = "arrow", feature = "polars"))]
+use std::borrow::Cow;
+
 #[cfg(feature = "polars")]
 use polars::prelude::{DataFrame, NamedFrom, PlSmallStr, PolarsResult, Series};
+
+/// A row's right as text, borrowed for a call or a put so that a chain does
+/// not allocate a string per row.
+#[cfg(any(feature = "arrow", feature = "polars"))]
+fn right_text(right: char) -> Option<Cow<'static, str>> {
+    match right {
+        '\0' => None,
+        'C' => Some("C".into()),
+        'P' => Some("P".into()),
+        other => Some(other.to_string().into()),
+    }
+}
 
 macro_rules! tick_frames {
     ($($(#[$attr:ident])* $name:ident $body:tt)*) => {
@@ -144,18 +159,8 @@ macro_rules! tick_frame {
                 fn to_arrow(&self) -> ::core::result::Result<RecordBatch, arrow_schema::ArrowError> {
                     let n = self.len();
                     $(let mut [<col_ $f>]: Vec<tick_frame!(@elem $ty [$($has)?])> = Vec::with_capacity(n);)*
-                    $(
-                        let mut [<col_ $exp>]: Vec<Option<i32>> = Vec::with_capacity(n);
-                        let mut [<col_ $strike>]: Vec<Option<f64>> = Vec::with_capacity(n);
-                        let mut [<col_ $right>]: Vec<Option<String>> = Vec::with_capacity(n);
-                    )?
                     for t in self {
                         $([<col_ $f>].push(tick_frame!(@value t $f $ty [$($has)?]));)*
-                        $(
-                            [<col_ $exp>].push(t.has_contract_id().then_some(t.$exp));
-                            [<col_ $strike>].push(t.has_contract_id().then_some(t.$strike));
-                            [<col_ $right>].push(if t.$right == '\0' { None } else { Some(t.$right.to_string()) });
-                        )?
                     }
                     let schema = Arc::new(ArrowSchema::new(vec![
                         $(Field::new(stringify!($f), tick_frame!(@datatype $ty), tick_frame!(@nullable [$($has)?])),)*
@@ -168,9 +173,9 @@ macro_rules! tick_frame {
                     let columns: Vec<ArrayRef> = vec![
                         $(tick_frame!(@array $ty [<col_ $f>]),)*
                         $(
-                            Arc::new(Int32Array::from([<col_ $exp>])) as ArrayRef,
-                            Arc::new(Float64Array::from([<col_ $strike>])) as ArrayRef,
-                            Arc::new(StringArray::from([<col_ $right>])) as ArrayRef,
+                            Arc::new(Int32Array::from_iter(self.iter().map(|t| t.has_contract_id().then_some(t.$exp)))) as ArrayRef,
+                            Arc::new(Float64Array::from_iter(self.iter().map(|t| t.has_contract_id().then_some(t.$strike)))) as ArrayRef,
+                            Arc::new(StringArray::from_iter(self.iter().map(|t| right_text(t.$right)))) as ArrayRef,
                         )?
                     ];
                     RecordBatch::try_new(schema, columns)
@@ -186,18 +191,8 @@ macro_rules! tick_frame {
                         let [<keep_ $right>] = present.contains(stringify!($right));
                     )?
                     $(let mut [<col_ $f>]: Vec<tick_frame!(@elem $ty [$($has)?])> = Vec::with_capacity(if [<keep_ $f>] { n } else { 0 });)*
-                    $(
-                        let mut [<col_ $exp>]: Vec<Option<i32>> = Vec::with_capacity(if [<keep_ $exp>] { n } else { 0 });
-                        let mut [<col_ $strike>]: Vec<Option<f64>> = Vec::with_capacity(if [<keep_ $strike>] { n } else { 0 });
-                        let mut [<col_ $right>]: Vec<Option<String>> = Vec::with_capacity(if [<keep_ $right>] { n } else { 0 });
-                    )?
                     for t in self {
                         $(if [<keep_ $f>] { [<col_ $f>].push(tick_frame!(@value t $f $ty [$($has)?])); })*
-                        $(
-                            if [<keep_ $exp>] { [<col_ $exp>].push(t.has_contract_id().then_some(t.$exp)); }
-                            if [<keep_ $strike>] { [<col_ $strike>].push(t.has_contract_id().then_some(t.$strike)); }
-                            if [<keep_ $right>] { [<col_ $right>].push(if t.$right == '\0' { None } else { Some(t.$right.to_string()) }); }
-                        )?
                     }
                     let mut fields: Vec<Field> = Vec::new();
                     let mut columns: Vec<ArrayRef> = Vec::new();
@@ -205,10 +200,10 @@ macro_rules! tick_frame {
                     if ![$(stringify!($f)),*].contains(&"symbol") {
                         if let Some(syms) = present.symbols() {
                             fields.push(Field::new("symbol", DataType::Utf8, false));
-                            columns.push(Arc::new(StringArray::from(syms.iter().map(Box::as_ref).collect::<Vec<&str>>())) as ArrayRef);
+                            columns.push(Arc::new(StringArray::from_iter_values(syms)) as ArrayRef);
                         } else if let Some(sym) = present.symbol() {
                             fields.push(Field::new("symbol", DataType::Utf8, false));
-                            columns.push(Arc::new(StringArray::from(vec![sym; n])) as ArrayRef);
+                            columns.push(Arc::new(StringArray::new_repeated(sym, n)) as ArrayRef);
                         }
                     }
                     $(if [<keep_ $f>] {
@@ -218,15 +213,15 @@ macro_rules! tick_frame {
                     $(
                         if [<keep_ $exp>] {
                             fields.push(Field::new(stringify!($exp), DataType::Int32, true));
-                            columns.push(Arc::new(Int32Array::from([<col_ $exp>])) as ArrayRef);
+                            columns.push(Arc::new(Int32Array::from_iter(self.iter().map(|t| t.has_contract_id().then_some(t.$exp)))) as ArrayRef);
                         }
                         if [<keep_ $strike>] {
                             fields.push(Field::new(stringify!($strike), DataType::Float64, true));
-                            columns.push(Arc::new(Float64Array::from([<col_ $strike>])) as ArrayRef);
+                            columns.push(Arc::new(Float64Array::from_iter(self.iter().map(|t| t.has_contract_id().then_some(t.$strike)))) as ArrayRef);
                         }
                         if [<keep_ $right>] {
                             fields.push(Field::new(stringify!($right), DataType::Utf8, true));
-                            columns.push(Arc::new(StringArray::from([<col_ $right>])) as ArrayRef);
+                            columns.push(Arc::new(StringArray::from_iter(self.iter().map(|t| right_text(t.$right)))) as ArrayRef);
                         }
                     )?
                     RecordBatch::try_new_with_options(Arc::new(ArrowSchema::new(fields)), columns, &RecordBatchOptions::new().with_row_count(Some(n)))
@@ -243,14 +238,14 @@ macro_rules! tick_frame {
                     $(
                         let mut [<col_ $exp>]: Vec<Option<i32>> = Vec::with_capacity(n);
                         let mut [<col_ $strike>]: Vec<Option<f64>> = Vec::with_capacity(n);
-                        let mut [<col_ $right>]: Vec<Option<String>> = Vec::with_capacity(n);
+                        let mut [<col_ $right>]: Vec<Option<Cow<'static, str>>> = Vec::with_capacity(n);
                     )?
                     for t in self {
                         $([<col_ $f>].push(tick_frame!(@value t $f $ty [$($has)?]));)*
                         $(
                             [<col_ $exp>].push(t.has_contract_id().then_some(t.$exp));
                             [<col_ $strike>].push(t.has_contract_id().then_some(t.$strike));
-                            [<col_ $right>].push(if t.$right == '\0' { None } else { Some(t.$right.to_string()) });
+                            [<col_ $right>].push(right_text(t.$right));
                         )?
                     }
                     DataFrame::new(n, vec![
@@ -276,23 +271,23 @@ macro_rules! tick_frame {
                     $(
                         let mut [<col_ $exp>]: Vec<Option<i32>> = Vec::with_capacity(if [<keep_ $exp>] { n } else { 0 });
                         let mut [<col_ $strike>]: Vec<Option<f64>> = Vec::with_capacity(if [<keep_ $strike>] { n } else { 0 });
-                        let mut [<col_ $right>]: Vec<Option<String>> = Vec::with_capacity(if [<keep_ $right>] { n } else { 0 });
+                        let mut [<col_ $right>]: Vec<Option<Cow<'static, str>>> = Vec::with_capacity(if [<keep_ $right>] { n } else { 0 });
                     )?
                     for t in self {
                         $(if [<keep_ $f>] { [<col_ $f>].push(tick_frame!(@value t $f $ty [$($has)?])); })*
                         $(
                             if [<keep_ $exp>] { [<col_ $exp>].push(t.has_contract_id().then_some(t.$exp)); }
                             if [<keep_ $strike>] { [<col_ $strike>].push(t.has_contract_id().then_some(t.$strike)); }
-                            if [<keep_ $right>] { [<col_ $right>].push(if t.$right == '\0' { None } else { Some(t.$right.to_string()) }); }
+                            if [<keep_ $right>] { [<col_ $right>].push(right_text(t.$right)); }
                         )?
                     }
                     let mut series: Vec<polars::prelude::Column> = Vec::new();
                     // The response's root leads, unless the row carries its own.
                     if ![$(stringify!($f)),*].contains(&"symbol") {
                         if let Some(syms) = present.symbols() {
-                            series.push(Series::new(PlSmallStr::from_static("symbol"), syms.iter().map(|s| s.to_string()).collect::<Vec<String>>()).into());
+                            series.push(Series::new(PlSmallStr::from_static("symbol"), syms.iter().map(Box::as_ref).collect::<Vec<&str>>()).into());
                         } else if let Some(sym) = present.symbol() {
-                            series.push(Series::new(PlSmallStr::from_static("symbol"), vec![sym.to_string(); n]).into());
+                            series.push(Series::new(PlSmallStr::from_static("symbol"), vec![sym; n]).into());
                         }
                     }
                     $(if [<keep_ $f>] {
