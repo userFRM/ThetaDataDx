@@ -999,7 +999,8 @@ where
                 };
                 match read_frame_into_with_stall_timeout(&mut frames, &mut frame_buf, read_timeout)
                 {
-                    Err(_) if shutdown.load(Ordering::Relaxed) => break 'session,
+                    // Falls through to the drain, which sends what is queued and STOP.
+                    Err(_) if shutdown.load(Ordering::Relaxed) => {}
                     Ok(FrameRead::SkippedUnknown) => {
                         // An unknown-code frame was consumed to stay aligned.
                         // Don't advance `last_frame_at` (an unknown frame is not
@@ -1454,7 +1455,7 @@ where
                 // default stable window governs the reset cadence.
                 reconnect_state.maybe_reset_after_stable(&ReconnectAttemptLimits::default());
                 let attempt = reconnect_state.record(ReconnectAttemptClass::Transient);
-                let decision = custom_decision_or_shutdown(f, reason, attempt, &shutdown);
+                let decision = custom_decision_or_shutdown(f, reason, attempt, &cmd_rx, &shutdown);
                 if shutdown.load(Ordering::Relaxed) {
                     break 'session;
                 }
@@ -2137,6 +2138,7 @@ fn custom_decision_or_shutdown(
     policy: &Arc<dyn Fn(RemoveReason, u32) -> Option<Duration> + Send + Sync>,
     reason: RemoveReason,
     attempt: u32,
+    cmd_rx: &std_mpsc::Receiver<IoCommand>,
     shutdown: &AtomicBool,
 ) -> Option<Duration> {
     const SLICE: Duration = Duration::from_millis(100);
@@ -2154,7 +2156,11 @@ fn custom_decision_or_shutdown(
     loop {
         match rx.recv_timeout(SLICE) {
             Ok(decision) => return decision,
-            Err(std_mpsc::RecvTimeoutError::Timeout) if !shutdown.load(Ordering::Relaxed) => {}
+            // As in the cooldown, a full queue must not block the callers, one of
+            // which the decision may be waiting for.
+            Err(std_mpsc::RecvTimeoutError::Timeout)
+                if !drain_stale_queued_writes(cmd_rx, shutdown)
+                    && !shutdown.load(Ordering::Relaxed) => {}
             Err(_) => return None,
         }
     }
@@ -3291,11 +3297,13 @@ mod tests {
     fn custom_decision_yields_to_shutdown() {
         let answers: Arc<dyn Fn(RemoveReason, u32) -> Option<Duration> + Send + Sync> =
             Arc::new(|_, _| Some(Duration::from_millis(7)));
+        let (_commands, cmd_rx) = std_mpsc::sync_channel(1);
         assert_eq!(
             custom_decision_or_shutdown(
                 &answers,
                 RemoveReason::ServerRestarting,
                 1,
+                &cmd_rx,
                 &AtomicBool::new(false)
             ),
             Some(Duration::from_millis(7))
@@ -3313,8 +3321,13 @@ mod tests {
             signaller.store(true, Ordering::Release);
         });
         let start = Instant::now();
-        let decision =
-            custom_decision_or_shutdown(&stalls, RemoveReason::ServerRestarting, 1, &shutdown);
+        let decision = custom_decision_or_shutdown(
+            &stalls,
+            RemoveReason::ServerRestarting,
+            1,
+            &cmd_rx,
+            &shutdown,
+        );
         let elapsed = start.elapsed();
         signal_thread.join().expect("signal thread joins");
         assert_eq!(decision, None);

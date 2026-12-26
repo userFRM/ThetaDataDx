@@ -5228,8 +5228,14 @@ mod live_session_tests {
             .unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| serve(&listener, &[]));
-            // The reconnect is a minute away, so the connection stays down.
-            let minute = Arc::new(|_, _| Some(Duration::from_secs(60)));
+            // The policy decides when told to, and then for a minute from now, so
+            // the connection stays down.
+            let (decide, decided) = std_mpsc::channel::<()>();
+            let decided = Mutex::new(decided);
+            let minute = Arc::new(move |_, _| {
+                let _ = decided.lock().unwrap().recv();
+                Some(Duration::from_secs(60))
+            });
             let client = connect(socket, ReconnectPolicy::Custom(minute));
             client.subscribe(Contract::stock("AAPL").trade()).unwrap();
             while client.is_authenticated() {
@@ -5243,12 +5249,17 @@ mod live_session_tests {
                 .map(|(_, contract)| contract.symbol.to_string())
                 .collect();
             assert_eq!(tracked, ["MSFT"]);
-            // More changes than the command queue holds, none of them waiting.
-            let started = std::time::Instant::now();
-            for _ in 0..=CMD_CHANNEL_CAPACITY {
-                client.subscribe(Contract::stock("MSFT").trade()).unwrap();
+            // More changes than the command queue holds, none of them waiting: once
+            // while the policy decides and once in the minute after.
+            for _ in 0..2 {
+                let started = std::time::Instant::now();
+                for _ in 0..=CMD_CHANNEL_CAPACITY {
+                    client.subscribe(Contract::stock("MSFT").trade()).unwrap();
+                }
+                assert!(started.elapsed() < Duration::from_secs(5));
+                let _ = decide.send(());
+                std::thread::sleep(Duration::from_millis(200));
             }
-            assert!(started.elapsed() < Duration::from_secs(5));
         });
     }
 
@@ -5275,6 +5286,33 @@ mod live_session_tests {
             drop(closed);
             assert!(started.elapsed() < Duration::from_secs(5));
         });
+    }
+
+    #[test]
+    fn a_client_closed_on_a_quiet_session_sends_what_is_queued_and_stop() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let codes = std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut stream = log_in(&listener);
+                let (mut codes, mut header) = (Vec::new(), [0; 2]);
+                while stream.read_exact(&mut header).is_ok() {
+                    codes.push(header[1]);
+                    let mut payload = vec![0; usize::from(header[0])];
+                    stream.read_exact(&mut payload).unwrap();
+                }
+                codes
+            });
+            let client = connect(socket, ReconnectPolicy::Manual);
+            client.subscribe(Contract::stock("AAPL").trade()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            client.unsubscribe(Contract::stock("AAPL").trade()).unwrap();
+            drop(client);
+            server.join().unwrap()
+        });
+        let last = [StreamMsgType::RemoveTrade as u8, StreamMsgType::Stop as u8];
+        assert!(codes.ends_with(&last), "{codes:?}");
     }
 
     #[test]
