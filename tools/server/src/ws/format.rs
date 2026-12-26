@@ -285,8 +285,11 @@ pub(super) fn fpss_event_to_ws_json(
         },
 
         StreamEvent::Control(ctrl) => match *ctrl {
-            StreamControl::ReqResponse { req_id, result } => {
-                try_serialize(&build_req_response(result, i64::from(req_id), None))
+            // The server answers its own requests. Any other answer is for a
+            // subscription restored after a reconnect, which the terminal
+            // answers with `req_id` -1.
+            StreamControl::ReqResponse { result, .. } => {
+                try_serialize(&build_req_response(result, -1, None))
             }
             // The streaming `START` (code 30) and `STOP` (code 32) frames, which
             // the SDK decodes to `MarketOpen` and `MarketClose`, are the
@@ -563,7 +566,7 @@ mod tests {
                     result: StreamResponseType::MaxStreamsReached,
                 }),
                 Some(
-                    r#"{"header":{"type":"REQ_RESPONSE","status":"CONNECTED","response":"MAX_STREAMS_REACHED","req_id":7}}"#,
+                    r#"{"header":{"type":"REQ_RESPONSE","status":"CONNECTED","response":"MAX_STREAMS_REACHED","req_id":-1}}"#,
                 ),
             ),
             (

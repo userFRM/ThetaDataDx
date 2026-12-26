@@ -129,8 +129,12 @@ fn read_header_with_timeout<R: Read>(
                 // under the stall clock, re-armed on every byte of forward
                 // progress; only `stall_timeout` of total silence is fatal.
                 let now = Instant::now();
-                let deadline = *stall_deadline.get_or_insert(now + stall_timeout);
-                if now >= deadline {
+                if stall_deadline.is_none() {
+                    // `None` when the timeout runs past the clock's range:
+                    // no deadline.
+                    stall_deadline = now.checked_add(stall_timeout);
+                }
+                if stall_deadline.is_some_and(|deadline| now >= deadline) {
                     // `Timeout`, not `ProtocolError`: nothing about the
                     // frame was wrong, the peer simply stopped sending
                     // inside the caller's deadline. The I/O loop reads
@@ -196,8 +200,12 @@ fn read_exact_payload_with_timeout<R: Read>(
                 // forward progress; only `stall_timeout` of total silence
                 // is fatal — the terminal's per-`read()` socket-timeout.
                 let now = Instant::now();
-                let deadline = *stall_deadline.get_or_insert(now + stall_timeout);
-                if now >= deadline {
+                if stall_deadline.is_none() {
+                    // `None` when the timeout runs past the clock's range:
+                    // no deadline.
+                    stall_deadline = now.checked_add(stall_timeout);
+                }
+                if stall_deadline.is_some_and(|deadline| now >= deadline) {
                     // `Timeout` for the same reason as the header path:
                     // the frame is intact, the peer went silent.
                     return Err(crate::error::Error::Stream {

@@ -29,8 +29,6 @@ pub(super) async fn ws_upgrade(
     // subscribe / stop envelope of a few hundred bytes. Capping at
     // `WS_MAX_TEXT_BYTES` makes the protocol layer reject anything
     // larger than a legitimate command before it reaches the buffer.
-    // The application-level check in `subscribe::handle_client_message`
-    // stays as defense-in-depth.
     ws.max_message_size(PROTOCOL_FRAME_CAP)
         .max_frame_size(PROTOCOL_FRAME_CAP)
         .on_upgrade(move |socket| session::handle_socket(socket, state))
@@ -39,12 +37,11 @@ pub(super) async fn ws_upgrade(
 
 /// Protocol-layer ceiling for a client frame and message, in bytes.
 ///
-/// Pinned to the application-level `WS_MAX_TEXT_BYTES` cap so the codec
-/// rejects an oversize frame before buffering it, and so the two layers
-/// can never drift apart. The only message this server reads from a
-/// client is a subscribe / stop envelope, which the application cap
-/// already bounds; raising this above that cap would re-open the
-/// large-allocation vector the protocol bound exists to close.
+/// Pinned to `WS_MAX_TEXT_BYTES` so the codec rejects an oversize frame
+/// before buffering it. The only message this server reads from a client
+/// is a subscribe / stop envelope, which that cap bounds with room to
+/// spare; raising this above it would re-open the large-allocation vector
+/// the protocol bound exists to close.
 const PROTOCOL_FRAME_CAP: usize = WS_MAX_TEXT_BYTES;
 // The cap must stay far below the codec defaults (64 MiB message / 16 MiB
 // frame) it overrides: at or above them it is a no-op and re-opens the

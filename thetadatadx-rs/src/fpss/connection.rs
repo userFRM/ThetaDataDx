@@ -61,7 +61,7 @@ pub(crate) struct ConnectWithStreamArgs<'a> {
     pub stream: FpssStream,
     pub server_addr: String,
     /// Declared FPSS host list. The initial connect applies
-    /// [`order_hosts`] with `preferred = None` (declared order); a
+    /// [`order_hosts`] with `first = None` (declared order); a
     /// reconnect promotes the last stable host to the front.
     pub hosts: &'a [(String, u16)],
     pub ring_size: usize,
@@ -119,24 +119,15 @@ fn ensure_rustls_crypto_provider() {
 /// Produce the per-client connect / failover order for the declared
 /// host list.
 ///
-/// The declared order is preserved verbatim — the terminal cycles its
-/// FPSS host list left to right, and the SDK matches that. On a
-/// reconnect the last-known-good host (`preferred`) is tried first, so
-/// a client that just lost a working connection re-dials it before
-/// walking the rest of the list in declared order. `preferred = None`
-/// (the initial cold connect) yields the declared order unchanged.
-pub(crate) fn order_hosts(hosts: &[(String, u16)], preferred: Option<usize>) -> Vec<(String, u16)> {
-    let mut ordered = Vec::with_capacity(hosts.len());
-    if let Some(host) = preferred.and_then(|idx| hosts.get(idx)) {
-        ordered.push(host.clone());
-    }
-    for (idx, host) in hosts.iter().enumerate() {
-        if preferred == Some(idx) {
-            continue;
-        }
-        ordered.push(host.clone());
-    }
-    ordered
+/// The hosts are walked in declared order, as the terminal walks its list,
+/// from `first` on and around to the host before it. A client that lost a
+/// working connection starts at that host, and one whose login failed at the
+/// host after it. `None` (the initial cold connect) starts at the first.
+pub(crate) fn order_hosts(hosts: &[(String, u16)], first: Option<usize>) -> Vec<(String, u16)> {
+    let (before, from) = hosts
+        .split_at_checked(first.unwrap_or(0))
+        .unwrap_or((&[], hosts));
+    [from, before].concat()
 }
 
 /// Establish a TLS connection to the first reachable FPSS server.
@@ -531,7 +522,7 @@ mod tests {
 
     #[test]
     fn order_hosts_cold_connect_is_declared_order() {
-        // The initial connect (`preferred = None`) walks the host list
+        // The initial connect (`first = None`) walks the host list
         // in declared order, left to right — matching the terminal.
         let hosts = production_hosts();
         assert_eq!(order_hosts(&hosts, None), hosts);
@@ -545,33 +536,14 @@ mod tests {
     }
 
     #[test]
-    fn order_hosts_reconnect_pins_last_known_good_host_first() {
+    fn order_hosts_starts_at_the_given_host_and_wraps_around() {
         let hosts = production_hosts();
-        let ordered = order_hosts(&hosts, Some(2));
-        assert_eq!(ordered[0], hosts[2]);
+        let expected = [2, 3, 0, 1].map(|index: usize| hosts[index].clone());
+        assert_eq!(order_hosts(&hosts, Some(2)), expected);
     }
 
     #[test]
-    fn order_hosts_reconnect_tail_follows_declared_order() {
-        // After the preferred host, the remaining hosts keep their
-        // declared order.
-        let hosts = production_hosts();
-        let preferred = 2;
-        let ordered = order_hosts(&hosts, Some(preferred));
-        let tail_expected: Vec<(String, u16)> = hosts
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| *idx != preferred)
-            .map(|(_, host)| host.clone())
-            .collect();
-        assert_eq!(ordered[0], hosts[preferred]);
-        assert_eq!(&ordered[1..], tail_expected.as_slice());
-        // No host is lost or duplicated.
-        assert_eq!(ordered.len(), hosts.len());
-    }
-
-    #[test]
-    fn order_hosts_out_of_range_preferred_is_ignored() {
+    fn order_hosts_out_of_range_start_is_ignored() {
         let hosts = production_hosts();
         assert_eq!(order_hosts(&hosts, Some(99)), hosts);
     }

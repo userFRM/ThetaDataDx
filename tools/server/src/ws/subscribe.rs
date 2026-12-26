@@ -1,12 +1,16 @@
 //! Subscribe / unsubscribe request handling from WebSocket clients.
 
 use axum::extract::ws::WebSocket;
-use serde::Serialize;
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
+use sonic_rs::JsonType;
 use sonic_rs::prelude::*;
 
 use thetadatadx::fpss::protocol::{Contract, Subscription};
 use thetadatadx::time::is_valid_yyyymmdd;
 use thetadatadx::{SecType, StreamResponseType};
+use tokio::sync::oneshot;
 
 use crate::state::{AppState, StrikeFormat};
 
@@ -21,13 +25,142 @@ use super::session::send_response;
 /// touches the bytes.
 pub(super) const WS_MAX_TEXT_BYTES: usize = 4 * 1024;
 
+/// The answers to come to one WebSocket session's requests, each
+/// the message to send, if any.
+pub(super) type Answers = FuturesUnordered<BoxFuture<'static, Option<String>>>;
+
+/// Answer a client's request once the streaming server has answered it, from
+/// `answers`, or at once when it is refused here.
+pub(super) async fn handle_client_message(
+    state: &AppState,
+    text: &str,
+    socket: &mut WebSocket,
+    answers: &mut Answers,
+) {
+    let (req_id, add, subscriptions) = match read_request(text, state.strike_format()) {
+        Ok(Request::Stop) => {
+            tracing::info!("WebSocket client requested STOP");
+            stop(state);
+            return;
+        }
+        Ok(Request::Stream {
+            req_id,
+            add,
+            subscriptions,
+        }) => (req_id, add, subscriptions),
+        Err((req_id, reason)) => {
+            tracing::warn!(req_id, %reason, request = %text, "WebSocket request refused");
+            let resp = build_req_response(StreamResponseType::Error, req_id, Some(reason));
+            send_response(socket, &resp, "refusal_reply").await;
+            return;
+        }
+    };
+
+    tracing::info!(
+        req_id,
+        add,
+        subscriptions = ?subscriptions,
+        "WebSocket subscription command"
+    );
+
+    let stream = state.client().stream();
+    if stream.is_streaming() {
+        let sent = subscriptions
+            .into_iter()
+            .map(|sub| {
+                if add {
+                    stream.subscribe_answered(sub)
+                } else {
+                    stream.unsubscribe_answered(sub)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>();
+        match sent {
+            Ok(answered) => answers.push(answer(req_id, answered).boxed()),
+            Err(e) => {
+                tracing::warn!(error = %e, "streaming subscription failed");
+                let cause = Some(e.to_string());
+                let resp = build_req_response(StreamResponseType::Error, req_id, cause);
+                send_response(socket, &resp, "subscription_reply").await;
+            }
+        }
+    } else {
+        // Streaming is not running, so the command cannot be honored.
+        // Acknowledging it as a success would be a false positive: the
+        // client believes it is subscribed while no feed is installed.
+        tracing::warn!("streaming not started, subscription command rejected");
+        let resp = build_req_response(
+            StreamResponseType::Error,
+            req_id,
+            Some("streaming is not started".to_string()),
+        );
+        send_response(socket, &resp, "streaming_off_reply").await;
+    }
+}
+
+/// The answer to request `req_id` once the streaming server
+/// has answered each of its subscriptions: `SUBSCRIBED` when it took them
+/// all, or its first refusal. Without a refusal, a request with a
+/// subscription the server left unanswered is not answered either, as the
+/// terminal answers only what the server answers.
+async fn answer(
+    req_id: i64,
+    answered: Vec<oneshot::Receiver<StreamResponseType>>,
+) -> Option<String> {
+    let mut response = Some(StreamResponseType::Subscribed);
+    for answer in answered {
+        match answer.await {
+            Ok(StreamResponseType::Subscribed) => {}
+            Ok(refusal) => {
+                response = Some(refusal);
+                break;
+            }
+            Err(_) => response = None,
+        }
+    }
+    sonic_rs::to_string(&build_req_response(response?, req_id, None))
+        .map_err(|e| tracing::error!(req_id, error = %e, "answer serialize failed; dropping"))
+        .ok()
+}
+
+/// Apply a `STOP` command: stop every stream with the message the terminal
+/// sends for it. As in the terminal, it is not answered.
+fn stop(state: &AppState) {
+    if let Err(e) = state.client().stream().unsubscribe_all() {
+        tracing::warn!(error = %e, "STOP failed");
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  Pure command -> subscription planning (testable without a socket)
+// ---------------------------------------------------------------------------
+
+/// A client request, as [`read_request`] reads it.
+#[derive(Debug, PartialEq)]
+enum Request {
+    /// `STOP`: stop every stream.
+    Stop,
+    /// Subscribe to the streams, or unsubscribe from them when `add` is
+    /// false.
+    Stream {
+        req_id: i64,
+        add: bool,
+        subscriptions: Vec<Subscription>,
+    },
+}
+
 /// Read a client message, as JSON or as a Python dict literal. The terminal's
 /// reader takes both, and ThetaData's Python samples send `str(dict)`, with
 /// single quotes and `True`.
-fn read_message(text: &str) -> Option<sonic_rs::Value> {
-    sonic_rs::from_str(text)
-        .or_else(|_| sonic_rs::from_str(&python_dict_to_json(text)))
-        .ok()
+fn read_message(text: &str) -> Result<sonic_rs::Value, sonic_rs::Error> {
+    let read = |text: &str| {
+        // Raw numbers keep each number as it was written, for `string` and
+        // `int`.
+        let mut json = sonic_rs::Deserializer::from_str(text).use_rawnumber();
+        json.deserialize()
+            .and_then(|message| json.end().map(|()| message))
+    };
+    read(text).or_else(|e| read(&python_dict_to_json(text)).map_err(|_| e))
 }
 
 /// `text`, a Python dict literal, with its strings and constants in JSON form.
@@ -61,287 +194,158 @@ fn python_dict_to_json(text: &str) -> String {
     json
 }
 
-/// An integer, or text that holds one, as the terminal reads it.
-fn read_integer(value: &sonic_rs::Value) -> Option<i64> {
-    value
-        .as_i64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-}
-
-/// A boolean, or text that holds one, as the terminal reads it. A number is
-/// false there.
-fn read_bool(value: &sonic_rs::Value) -> Option<bool> {
-    value
-        .as_bool()
-        .or_else(|| Some(value.as_str()?.trim().eq_ignore_ascii_case("true")))
-        .or_else(|| value.is_number().then_some(false))
-}
-
-/// Parse and handle a client subscription command.
-pub(super) async fn handle_client_message(state: &AppState, text: &str, socket: &mut WebSocket) {
-    // Reject oversize Text frames BEFORE handing bytes to the JSON parser.
-    // Without this, a 2 GB subscribe envelope would stream into
-    // `sonic_rs::from_str` and could OOM the process long before
-    // validation kicked in. 4 KiB is strictly above any legitimate
-    // subscribe envelope emitted by the Python SDK / terminal clients
-    // (observed ~120-200 bytes).
-    if text.len() > WS_MAX_TEXT_BYTES {
-        tracing::warn!(
-            bytes = text.len(),
-            limit = WS_MAX_TEXT_BYTES,
-            "WS client Text frame exceeds cap; rejecting"
-        );
-        let err_msg = format!(
-            "text frame exceeds maximum of {WS_MAX_TEXT_BYTES} bytes (got {})",
-            text.len()
-        );
-        let resp = build_req_response(StreamResponseType::Error, 0, Some(err_msg));
-        send_response(socket, &resp, "oversize_text_reply").await;
-        return;
-    }
-
-    let obj = match read_message(text) {
-        Some(v) => v,
-        None => {
-            tracing::warn!("invalid WebSocket JSON: {}", text);
-            let resp = build_req_response(StreamResponseType::Error, 0, None);
-            send_response(socket, &resp, "invalid_json_reply").await;
-            return;
-        }
-    };
-
-    let null_val = sonic_rs::Value::default();
-    let msg_type_val = obj.get("msg_type").unwrap_or(&null_val);
-    let msg_type = msg_type_val.as_str().unwrap_or("").to_uppercase();
-
-    let id_val = obj.get("id").unwrap_or(&null_val);
-    let req_id = read_integer(id_val).unwrap_or(0);
-
-    if msg_type == "STOP" {
-        tracing::info!("WebSocket client requested STOP");
-        let resp = build_stop_response(state, req_id);
-        send_response(socket, &resp, "stop_reply").await;
-        return;
-    }
-
-    let add_val = obj.get("add").unwrap_or(&null_val);
-    let is_add = read_bool(add_val).unwrap_or(true);
-
-    let sec_type_val = obj.get("sec_type").unwrap_or(&null_val);
-    let sec_type = sec_type_val.as_str().unwrap_or("").to_uppercase();
-
-    let req_type_val = obj.get("req_type").unwrap_or(&null_val);
-    let req_type = req_type_val.as_str().unwrap_or("").to_uppercase();
-
-    // Bulk (full security-type-wide trade stream). The terminal triggers
-    // it when `msg_type` CONTAINS "BULK" with `req_type=TRADE`
-    // (`WSEvents.onWebSocketText`: `msg_type.toUpperCase().contains("BULK")`
-    // gated on `req == ReqType.TRADE`), routing to
-    // `requestFullTradeWS(sec, id, !isAdd)`. A bulk command addresses a
-    // whole security type, not a single contract, so it is handled before
-    // the per-contract `contract` envelope is read. Our SDK's documented
-    // `req_type=FULL_TRADES` token maps to the same full-trade stream and
-    // is accepted below, also without a `contract`; this branch adds the
-    // terminal's substring shape so a terminal WS client repoints
-    // unchanged.
-    if msg_type.contains("BULK") && req_type == "TRADE" {
-        let resp = apply_bulk_trade(state, &sec_type, is_add, req_id);
-        send_response(socket, &resp, "bulk_trade_reply").await;
-        return;
-    }
-
-    let contract_obj = obj.get("contract").unwrap_or(&null_val);
-    let subscriptions = match command_subscriptions(
-        &req_type,
-        &sec_type,
-        contract_obj,
-        state.strike_format(),
-    ) {
-        Ok(subs) => subs,
-        Err(err_msg) => {
-            tracing::warn!(req_type = %req_type, error = %err_msg, "WS subscribe: command rejected");
-            let resp = build_req_response(StreamResponseType::Error, req_id, Some(err_msg));
-            send_response(socket, &resp, "bad_request_reply").await;
-            return;
-        }
-    };
-
-    tracing::info!(
-        msg_type = %msg_type,
-        req_id = req_id,
-        add = is_add,
-        subscriptions = ?subscriptions,
-        "WebSocket subscription command"
-    );
-
-    let stream = state.client().stream();
-    if stream.is_streaming() {
-        let result = if is_add {
-            stream.subscribe_many(subscriptions)
-        } else {
-            stream.unsubscribe_many(subscriptions)
-        };
-
-        let resp = match result {
-            // Both add and remove acknowledge with the single documented
-            // success token; the protocol defines no removal-specific value.
-            Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
-            Err(e) => {
-                tracing::warn!(error = %e, "FPSS subscription failed");
-                let err_msg = e.to_string();
-                // The FPSS error category does not distinguish a max-streams
-                // or permission rejection from a generic failure, so every
-                // upstream error maps to the generic token. The enum carries
-                // the more specific values for the day the error type does.
-                build_req_response(StreamResponseType::Error, req_id, Some(err_msg))
-            }
-        };
-        send_response(socket, &resp, "subscription_reply").await;
-    } else {
-        // Streaming is not running, so the command cannot be honored.
-        // Acknowledging it as a success would be a false positive: the
-        // client believes it is subscribed while no feed is installed.
-        tracing::warn!("FPSS streaming not started, subscription command rejected");
-        let resp = build_req_response(
-            StreamResponseType::Error,
-            req_id,
-            Some("streaming is not started; no subscription was installed".to_string()),
-        );
-        send_response(socket, &resp, "streaming_off_reply").await;
-    }
-}
-
-/// Apply a `STOP` command: remove every active stream on the live
-/// session and acknowledge only when the removal actually applied.
+/// Read a client's request, or return the `req_id` to answer it `ERROR`
+/// with and the reason, for the log.
 ///
-/// `STOP` is a removal, not a status query, so it must change session
-/// state to be a success. Acknowledging `SUBSCRIBED` without removing
-/// anything is a false positive in two cases: when streaming was never
-/// started (there is no session to stop), and when an upstream
-/// unsubscribe fails midway. Both surface as `ERROR` with a diagnostic
-/// so the client can tell "your streams are gone" from "nothing
-/// happened". The single documented success token acknowledges the
-/// applied removal, since the protocol defines no removal-specific value.
-fn build_stop_response(state: &AppState, req_id: i64) -> impl Serialize {
-    use thetadatadx::fpss::protocol::{FullSubscriptionKind, Subscription, SubscriptionKind};
-
-    let stream = state.client().stream();
-    if !stream.is_streaming() {
-        tracing::warn!("FPSS streaming not started; STOP removed nothing");
-        return build_req_response(
-            StreamResponseType::Error,
-            req_id,
-            Some("streaming is not started; no stream was stopped".to_string()),
-        );
-    }
-
-    // Snapshot the live subscription set, then remove each one. A read
-    // failure here means the session went away between the check above
-    // and the snapshot — report it rather than claim a clean stop.
-    let per_contract = match stream.active_subscriptions() {
-        Ok(subs) => subs,
-        Err(e) => {
-            tracing::warn!(error = %e, "STOP: could not read active subscriptions");
-            let msg = e.to_string();
-            return build_req_response(StreamResponseType::Error, req_id, Some(msg));
-        }
+/// Every field the terminal reads is required, and each is read as the
+/// terminal reads it (see [`string`], [`int`] and [`boolean`]). A request the
+/// terminal cannot read is answered with its `id`, or with -1 before the
+/// terminal has read it: the terminal reads `sec_type` first, then `msg_type`,
+/// so that `STOP` needs no other field.
+fn read_request(text: &str, strike_format: StrikeFormat) -> Result<Request, (i64, String)> {
+    let request = read_message(text).map_err(|e| (-1, e.to_string()))?;
+    let token = |field: &str| {
+        request
+            .get(field)
+            .and_then(string)
+            .map(|token| token.to_ascii_uppercase())
     };
-    let full = match stream.active_full_subscriptions() {
-        Ok(subs) => subs,
-        Err(e) => {
-            tracing::warn!(error = %e, "STOP: could not read active full subscriptions");
-            let msg = e.to_string();
-            return build_req_response(StreamResponseType::Error, req_id, Some(msg));
-        }
+    let sec_type = match request.get("sec_type") {
+        Some(sec_type) => string(sec_type)
+            .ok_or_else(|| (-1, "unreadable sec_type".to_string()))?
+            .to_ascii_uppercase(),
+        None => String::new(),
     };
-
-    let removals = per_contract
-        .into_iter()
-        .map(|(kind, contract)| Subscription::Contract { contract, kind })
-        .chain(full.into_iter().filter_map(|(kind, sec_type)| {
-            // Only Trade / OpenInterest have a full-stream form; a full
-            // snapshot never carries a per-contract-only kind, so any
-            // other kind has no full-stream removal to issue and is
-            // dropped rather than mapped to a bogus subscription.
-            let kind = match kind {
-                SubscriptionKind::Trade => FullSubscriptionKind::Trades,
-                SubscriptionKind::OpenInterest => FullSubscriptionKind::OpenInterest,
-                _ => return None,
-            };
-            Some(Subscription::Full { sec_type, kind })
-        }))
-        .collect::<Vec<_>>();
-
-    match stream.unsubscribe_many(removals) {
-        Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
-        Err(e) => {
-            tracing::warn!(error = %e, "STOP: unsubscribe failed");
-            let msg = e.to_string();
-            build_req_response(StreamResponseType::Error, req_id, Some(msg))
-        }
+    let msg_type = token("msg_type");
+    let id = request.get("id").and_then(int);
+    if msg_type.as_deref() == Some("STOP") {
+        return Ok(Request::Stop);
     }
-}
+    let req_id = i64::from(id.ok_or_else(|| (-1, "no integer id".to_string()))?);
+    let msg_type = msg_type.ok_or_else(|| (-1, "no msg_type".to_string()))?;
+    let add = request
+        .get("add")
+        .and_then(boolean)
+        .ok_or_else(|| (req_id, "no boolean add".to_string()))?;
+    let req_type = token("req_type").unwrap_or_default();
 
-/// Apply a bulk (full security-type-wide) trade subscribe / unsubscribe and
-/// build the `REQ_RESPONSE` acknowledgement.
-///
-/// Mirrors the terminal's `requestFullTradeWS(sec, id, !isAdd)`: a single
-/// full-trade stream scoped to the resolved security type, added when
-/// `add` is true and removed otherwise. Like every other subscribe, it can
-/// only be honored on a live stream; a command arriving before streaming
-/// has started installs nothing and is rejected with `ERROR` rather than a
-/// false-positive `SUBSCRIBED`.
-fn apply_bulk_trade(state: &AppState, sec_type: &str, is_add: bool, req_id: i64) -> impl Serialize {
-    use thetadatadx::fpss::protocol::{FullSubscriptionKind, Subscription};
-
-    let subscriptions = vec![Subscription::Full {
-        sec_type: sec_type_from_str(sec_type),
-        kind: FullSubscriptionKind::Trades,
-    }];
-
-    let stream = state.client().stream();
-    if !stream.is_streaming() {
-        tracing::warn!("FPSS streaming not started; bulk trade command rejected");
-        return build_req_response(
-            StreamResponseType::Error,
-            req_id,
-            Some("streaming is not started; no subscription was installed".to_string()),
-        );
-    }
-
-    let result = if is_add {
-        stream.subscribe_many(subscriptions)
+    // The terminal's whole-market trade request is the `FULL_TRADES` stream.
+    let req_type = if msg_type.contains("BULK") && req_type == "TRADE" {
+        "FULL_TRADES"
     } else {
-        stream.unsubscribe_many(subscriptions)
+        &req_type
     };
-    match result {
-        Ok(()) => build_req_response(StreamResponseType::Subscribed, req_id, None),
-        Err(e) => {
-            tracing::warn!(error = %e, "bulk trade subscription failed");
-            let err_msg = e.to_string();
-            build_req_response(StreamResponseType::Error, req_id, Some(err_msg))
-        }
+    let no_contract = sonic_rs::Value::default();
+    let contract = request.get("contract").unwrap_or(&no_contract);
+    let subscriptions = command_subscriptions(req_type, &sec_type, contract, strike_format);
+    Ok(Request::Stream {
+        req_id,
+        add,
+        subscriptions: subscriptions.map_err(|reason| (req_id, reason))?,
+    })
+}
+
+/// `value` read as the terminal reads a field as a string: a string as it
+/// is, a number as it was written, a boolean as `true` or `false`, and an
+/// array of one element as that element. The terminal refuses anything else:
+/// `null`, an object or any other array.
+fn string(value: &sonic_rs::Value) -> Option<String> {
+    match value.get_type() {
+        JsonType::String => value.as_str().map(str::to_owned),
+        JsonType::Number => Some(value.as_raw_number()?.as_str().to_owned()),
+        JsonType::Boolean => value.as_bool().map(|flag| flag.to_string()),
+        JsonType::Array => string(only_element(value)?),
+        JsonType::Null | JsonType::Object => None,
     }
 }
 
-// ---------------------------------------------------------------------------
-//  Pure command -> subscription planning (testable without a socket)
-// ---------------------------------------------------------------------------
+/// `value` read as the terminal reads a field as an integer: a number's
+/// integer part, wrapped into 32 bits as Java narrows it, a string that is a
+/// decimal `int`, and an array of one element as that element.
+fn int(value: &sonic_rs::Value) -> Option<i32> {
+    match value.get_type() {
+        JsonType::Number => java_int(value.as_raw_number()?.as_str()),
+        JsonType::String => value.as_str()?.parse().ok(),
+        JsonType::Array => int(only_element(value)?),
+        JsonType::Null | JsonType::Boolean | JsonType::Object => None,
+    }
+}
+
+/// `value` read as the terminal reads a field as a boolean: a boolean as it
+/// is, a string `true` when it reads `true` in any case, any other string or
+/// any number `false`, and an array of one element as that element.
+fn boolean(value: &sonic_rs::Value) -> Option<bool> {
+    match value.get_type() {
+        JsonType::Boolean => value.as_bool(),
+        JsonType::String => Some(value.as_str()?.eq_ignore_ascii_case("true")),
+        JsonType::Number => Some(false),
+        JsonType::Array => boolean(only_element(value)?),
+        JsonType::Null | JsonType::Object => None,
+    }
+}
+
+/// The element of an array of one.
+fn only_element(value: &sonic_rs::Value) -> Option<&sonic_rs::Value> {
+    match value.as_array()?.as_slice() {
+        [element] => Some(element),
+        _ => None,
+    }
+}
+
+/// The JSON `number` as Java's `BigDecimal` narrows it to an `int`: its
+/// integer part, wrapped into 32 bits. `None` when the exponent, or the scale
+/// (the digits past the point less the exponent), is beyond an `int`, as Java
+/// refuses it.
+fn java_int(number: &str) -> Option<i32> {
+    let (negative, number) = match number.strip_prefix('-') {
+        Some(magnitude) => (true, magnitude),
+        None => (false, number),
+    };
+    let (digits, exponent) = match number.split_once(['e', 'E']) {
+        Some((digits, exponent)) => (digits, exponent.parse::<i32>().ok()?),
+        None => (number, 0),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let scale = i32::try_from(i64::try_from(fraction.len()).ok()? - i64::from(exponent)).ok()?;
+    // A positive scale drops that many digits, a negative one appends zeros.
+    let kept = (whole.len() + fraction.len()).saturating_sub(usize::try_from(scale).unwrap_or(0));
+    let zeros = u32::try_from(scale.saturating_neg()).unwrap_or(0);
+    let magnitude = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .take(kept)
+        .fold(0_u32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+        })
+        .wrapping_mul(10_u32.wrapping_pow(zeros));
+    let value = if negative {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    };
+    Some(value.cast_signed())
+}
 
 /// Translate a subscribe command's `req_type`, `sec_type` and `contract`
-/// envelope into the FPSS subscriptions it names.
+/// envelope into the streaming subscriptions it names.
 ///
 /// `FULL_TRADES` / `FULL_OPEN_INTEREST` address a whole security type, so
 /// their envelope carries no `contract` and none is read. Every other
 /// `req_type` names one contract: an option's expiration, strike and right
 /// are parsed into one contract per side. The symbol is checked where the
-/// SDK subscribes it, which refuses one its wire cannot carry.
+/// SDK subscribes it, which refuses one its wire cannot carry. A missing or
+/// unknown `sec_type` is refused, as the terminal refuses it.
 fn command_subscriptions(
     req_type: &str,
     sec_type: &str,
     contract_obj: &sonic_rs::Value,
     strike_format: StrikeFormat,
 ) -> Result<Vec<Subscription>, String> {
+    if !matches!(sec_type, "STOCK" | "OPTION" | "INDEX") {
+        return Err(format!(
+            "unknown sec_type: '{sec_type}' (accepted: STOCK, OPTION, INDEX)"
+        ));
+    }
     if matches!(req_type, "FULL_TRADES" | "FULL_OPEN_INTEREST") {
         return subscription_plan(req_type, sec_type, &[]);
     }
@@ -351,20 +355,13 @@ fn command_subscriptions(
     let symbol = contract_obj
         .get("symbol")
         .or_else(|| contract_obj.get("root"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .and_then(string)
+        .unwrap_or_default();
     let contracts = if sec_type == "OPTION" {
-        // `expiration` and `strike` may be numbers or text that holds one:
-        // the terminal reads both, and ThetaData's samples send text.
-        // Externally-sourced values are parsed fallibly, never narrowed
-        // with `as`: a wrapped value would address a garbage contract
-        // instead of surfacing the bad request.
-        let exp_i64 = contract_obj
+        let exp = contract_obj
             .get("expiration")
-            .and_then(read_integer)
+            .and_then(int)
             .ok_or_else(|| "expiration must be an integer".to_string())?;
-        let exp = i32::try_from(exp_i64)
-            .map_err(|_| format!("expiration {exp_i64} exceeds i32 range"))?;
         // The canonical Gregorian validator gates the expiration before it
         // reaches `Contract::option_raw`, so this path accepts exactly the
         // dates the REST validators and `Contract::option` accept.
@@ -380,35 +377,35 @@ fn command_subscriptions(
         // verbatim; the default, matching the outbound WS frame) or a
         // dollar value (`550`, scaled to wire thousandths). Either way it
         // reaches `Contract::option_raw` in wire units.
-        let raw_strike = contract_obj
-            .get("strike")
-            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
+        let strike = contract_obj.get("strike");
         let strike = match strike_format {
-            StrikeFormat::Terminal => parse_strike_thousandths(raw_strike),
-            StrikeFormat::Dollars => parse_strike_dollars(raw_strike),
+            StrikeFormat::Terminal => strike
+                .and_then(int)
+                .filter(|strike| *strike > 0)
+                .ok_or_else(|| {
+                    "'strike' must be a positive integer in 1/10 of a cent (e.g. 550000 for $550)"
+                        .to_string()
+                }),
+            StrikeFormat::Dollars => {
+                parse_strike_dollars(strike.and_then(string).and_then(|v| v.trim().parse().ok()))
+            }
         }?;
-        let sides = parse_right_sides(
-            contract_obj
-                .get("right")
-                .and_then(|v| v.as_str())
-                .map(str::trim),
-        )?;
-        // `Both` / `*` fans out into one contract per side, since the FPSS
+        let sides = parse_right_sides(contract_obj.get("right").and_then(string).as_deref())?;
+        // `Both` / `*` fans out into one contract per side, since the streaming
         // wire addresses single-side contracts only.
         sides
             .iter()
-            .map(|&is_call| Contract::option_raw(symbol, exp, is_call, strike))
+            .map(|&is_call| Contract::option_raw(&symbol, exp, is_call, strike))
             .collect()
     } else {
-        vec![non_option_contract(sec_type, symbol)]
+        vec![non_option_contract(sec_type, &symbol)]
     };
 
     subscription_plan(req_type, sec_type, &contracts)
 }
 
-/// `req_type` values accepted on the subscribe path. Echoed in the ERROR
-/// diagnostic for unknown values so clients can discover the vocabulary
-/// without consulting the docs.
+/// `req_type` values accepted on the subscribe path, logged with a request
+/// that names another.
 const ACCEPTED_REQ_TYPES: &[&str] = &[
     "QUOTE",
     "TRADE",
@@ -419,39 +416,8 @@ const ACCEPTED_REQ_TYPES: &[&str] = &[
     "FULL_OPEN_INTEREST",
 ];
 
-/// Parse the option `strike` field — the terminal's streaming-wire
-/// integer in 1/10 of a cent (a `$550.00` strike is `550000`) — into the
-/// FPSS wire's fixed-point thousandths integer.
-///
-/// The value arrives already in wire units, so it is used verbatim with
-/// no scaling. Rejects missing / non-numeric values, non-finite or
-/// non-positive values, a fractional (non-integer) value, and any value
-/// above `i32::MAX`.
-fn parse_strike_thousandths(raw: Option<f64>) -> Result<i32, String> {
-    let strike = raw.ok_or_else(|| {
-        "'strike' must be an integer in 1/10 of a cent (e.g. 550000 for $550), got: <missing or non-numeric>"
-            .to_string()
-    })?;
-    if !strike.is_finite() || strike <= 0.0 {
-        return Err(format!(
-            "'strike' must be a positive integer in 1/10 of a cent (got {strike})"
-        ));
-    }
-    if strike.fract() != 0.0 {
-        return Err(format!(
-            "'strike' must be a whole integer in 1/10 of a cent, not fractional (got {strike})"
-        ));
-    }
-    if strike > f64::from(i32::MAX) {
-        return Err(format!("'strike' {strike} exceeds the representable range"));
-    }
-    // Reason: bounds checked above; positivity and integrality checked above.
-    #[allow(clippy::cast_possible_truncation)]
-    Ok(strike as i32)
-}
-
 /// Parse the option `strike` field as a dollar value (a `$550.00` strike is
-/// `550`, `$550.50` is `550.5`) and scale it to the FPSS wire's 1/10-cent
+/// `550`, `$550.50` is `550.5`) and scale it to the streaming wire's 1/10-cent
 /// integer (`550000` / `550500`). Selected by `--strike-format dollars` —
 /// the SDK's convenience form.
 ///
@@ -489,31 +455,23 @@ fn parse_strike_dollars(raw: Option<f64>) -> Result<i32, String> {
 
 /// Parse the option `right` field into the contract sides to subscribe.
 ///
-/// Routes through the same `thetadatadx::right::parse_right` parser the REST
-/// validators use, so the two surfaces accept one vocabulary:
-/// `call` / `put` / `both` / `C` / `P` / `*`, case-insensitive. `Both`
-/// (and `*`) yields both sides — the FPSS wire addresses single-side
-/// contracts only, so the wildcard fans out into one dispatch per side.
+/// It reads the REST vocabulary: `call`, `put`, `both`, `C`, `P` or `*`, in
+/// any case. The terminal takes everything but a leading upper-case `C` for
+/// the put, so there `call` subscribes the put; that is not followed. `both`
+/// and `*` are both sides; the streaming wire addresses single-side contracts
+/// only, so they fan out into one dispatch per side.
 fn parse_right_sides(raw: Option<&str>) -> Result<Vec<bool>, String> {
-    let raw = raw.ok_or_else(|| {
-        "'right' must be one of: 'call', 'put', 'both', 'C', 'P', '*' (case-insensitive), got: <missing>".to_string()
+    let right = raw.unwrap_or_default();
+    let parsed = thetadatadx::right::parse_right(right).map_err(|_| {
+        format!("'right' must be call, put, both, C, P or * (case-insensitive), got '{right}'")
     })?;
-    let parsed = thetadatadx::right::parse_right(raw).map_err(|_| {
-        format!(
-            "'right' must be one of: 'call', 'put', 'both', 'C', 'P', '*' (case-insensitive), got: '{raw}'"
-        )
-    })?;
-    Ok(match parsed.as_is_call() {
-        Some(is_call) => vec![is_call],
-        // `Both` has no single FPSS side; subscribe the call AND the put.
-        None => vec![true, false],
-    })
+    Ok(parsed
+        .as_is_call()
+        .map_or(vec![true, false], |call| vec![call]))
 }
 
-/// Resolve a client `sec_type` token to the wire [`SecType`]. Unknown
-/// values default to `Stock`, matching the wire default for a root with no
-/// security type. Options are addressed by the same `"OPTION"` token used on
-/// the per-contract path.
+/// Resolve a client `sec_type` token, `STOCK`, `OPTION` or `INDEX`, to the
+/// wire [`SecType`].
 fn sec_type_from_str(sec_type: &str) -> SecType {
     match sec_type {
         "OPTION" => SecType::Option,
@@ -524,13 +482,12 @@ fn sec_type_from_str(sec_type: &str) -> SecType {
 
 /// Build the per-contract contract for a non-option subscribe.
 ///
-/// The FPSS contract wire encoding carries a load-bearing sec_type: an
+/// The streaming contract wire encoding carries a load-bearing sec_type: an
 /// index addresses a different instrument map than a stock of the same
 /// symbol. Branch on the client `sec_type` so an `INDEX` per-contract
 /// subscribe is encoded as an index-typed contract instead of being
 /// silently sent as a stock (wrong instrument, no ticks). Options are
-/// handled upstream; any other value defaults to stock, matching the
-/// wire default for a root with no security type.
+/// handled upstream, and `STOCK` is a stock.
 fn non_option_contract(sec_type: &str, symbol: &str) -> Contract {
     match sec_type {
         "INDEX" => Contract::index(symbol),
@@ -538,7 +495,7 @@ fn non_option_contract(sec_type: &str, symbol: &str) -> Contract {
     }
 }
 
-/// Translate a validated subscribe command into the FPSS subscriptions
+/// Translate a validated subscribe command into the streaming subscriptions
 /// to install (or remove).
 ///
 /// - `QUOTE` / `TRADE` / `OPEN_INTEREST` / `MARKET_VALUE` map to one
@@ -634,87 +591,7 @@ mod tests {
             let read = read_message(python).expect("the dict reads");
             assert_eq!(read, read_message(json).expect("the JSON reads"));
         }
-        assert!(read_message("{'msg_type': 'STREAM'").is_none());
-    }
-
-    /// The option contract as ThetaData's samples send it, every value text.
-    #[test]
-    fn an_option_contract_sent_as_text_subscribes() {
-        let message = read_message(
-            "{'contract': {'root': 'SPXW', 'expiration': '20240315', \
-             'strike': '4800000', 'right': 'C'}}",
-        )
-        .expect("the dict reads");
-        let plan = |strike_format| {
-            command_subscriptions(
-                "TRADE",
-                "OPTION",
-                message.get("contract").expect("a contract"),
-                strike_format,
-            )
-        };
-        assert_eq!(
-            plan(StrikeFormat::Terminal),
-            Ok(vec![
-                Contract::option_raw("SPXW", 20_240_315, true, 4_800_000).trade()
-            ])
-        );
-    }
-
-    /// `add` and `id` as text read as the terminal reads them: taking "false" for
-    /// a subscribe would turn a removal into its opposite.
-    #[test]
-    fn a_command_with_its_values_as_text_reads_as_with_json_values() {
-        for (text, value) in [
-            ("\"false\"", false),
-            ("\"True\"", true),
-            ("false", false),
-            ("0", false),
-        ] {
-            assert_eq!(read_bool(&read_message(text).unwrap()), Some(value));
-        }
-        for text in ["7", "\"7\""] {
-            assert_eq!(read_integer(&read_message(text).unwrap()), Some(7));
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    //  strike 1/10-cent integer -> wire thousandths (verbatim)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn strike_accepts_wire_integer_values_verbatim() {
-        // The wire value is already in 1/10-cent units: a `$550` strike is
-        // `550000`, a `$140` strike is `140000`, each used verbatim.
-        assert_eq!(parse_strike_thousandths(Some(550_000.0)).unwrap(), 550_000);
-        assert_eq!(parse_strike_thousandths(Some(140_000.0)).unwrap(), 140_000);
-        // The smallest valid strike is a single 1/10-cent unit.
-        assert_eq!(parse_strike_thousandths(Some(1.0)).unwrap(), 1);
-    }
-
-    #[test]
-    fn strike_rejects_fractional_value() {
-        // A fractional value is no longer scaled — it is now an error, not
-        // `550500`. The wire carries whole 1/10-cent integers only.
-        let err = parse_strike_thousandths(Some(550.5)).unwrap_err();
-        assert!(
-            err.contains("fractional") || err.contains("whole integer"),
-            "diagnostic must explain the integer requirement: {err}"
-        );
-        assert!(parse_strike_thousandths(Some(0.001)).is_err());
-    }
-
-    #[test]
-    fn strike_rejects_non_positive_and_non_numeric() {
-        assert!(parse_strike_thousandths(Some(0.0)).is_err());
-        assert!(parse_strike_thousandths(Some(-1.0)).is_err());
-        assert!(parse_strike_thousandths(Some(f64::NAN)).is_err());
-        assert!(parse_strike_thousandths(None).is_err());
-    }
-
-    #[test]
-    fn strike_rejects_above_i32_max() {
-        assert!(parse_strike_thousandths(Some(f64::from(i32::MAX) + 1.0)).is_err());
+        assert!(read_message("{'msg_type': 'STREAM'").is_err());
     }
 
     // -----------------------------------------------------------------------
@@ -756,46 +633,21 @@ mod tests {
         assert!(parse_strike_dollars(None).is_err());
     }
 
-    // -----------------------------------------------------------------------
-    //  right vocabulary — shared with the REST validator
-    // -----------------------------------------------------------------------
-
     #[test]
-    fn right_accepts_rest_vocabulary_single_sides() {
-        for (raw, expected) in [
-            ("C", vec![true]),
-            ("c", vec![true]),
-            ("CALL", vec![true]),
-            ("Call", vec![true]),
-            ("P", vec![false]),
-            ("put", vec![false]),
-            ("PUT", vec![false]),
+    fn right_reads_the_rest_vocabulary() {
+        for (raw, sides) in [
+            (Some("C"), Some(vec![true])),
+            (Some("call"), Some(vec![true])),
+            (Some("c"), Some(vec![true])),
+            (Some("P"), Some(vec![false])),
+            (Some("PUT"), Some(vec![false])),
+            (Some("Both"), Some(vec![true, false])),
+            (Some("*"), Some(vec![true, false])),
+            (Some("xyz"), None),
+            (Some(""), None),
+            (None, None),
         ] {
-            assert_eq!(parse_right_sides(Some(raw)).unwrap(), expected, "{raw}");
-        }
-    }
-
-    /// `Both` / `*` fan out into both sides — one subscribe dispatch per
-    /// side, since the FPSS wire addresses single-side contracts only.
-    #[test]
-    fn right_both_and_wildcard_fan_out_to_two_sides() {
-        for raw in ["Both", "both", "BOTH", "*"] {
-            assert_eq!(
-                parse_right_sides(Some(raw)).unwrap(),
-                vec![true, false],
-                "{raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn right_rejects_garbage_with_rest_error_shape() {
-        for raw in [Some("xyz"), Some(""), Some("CP"), None] {
-            let err = parse_right_sides(raw).unwrap_err();
-            assert!(
-                err.contains("'call', 'put', 'both', 'C', 'P', '*'"),
-                "diagnostic must list the REST vocabulary: {err}"
-            );
+            assert_eq!(parse_right_sides(raw).ok(), sides, "{raw:?}");
         }
     }
 
@@ -953,7 +805,7 @@ mod tests {
     }
 
     /// A per-contract `sec_type=INDEX` subscribe builds an index-typed
-    /// contract, not a stock. The FPSS contract wire encoding carries the
+    /// contract, not a stock. The streaming contract wire encoding carries the
     /// sec_type, so a stock-typed contract for an index symbol addresses
     /// the wrong instrument and yields no ticks.
     #[test]
@@ -963,15 +815,12 @@ mod tests {
         assert_eq!(&*c.symbol, "VIX");
     }
 
-    /// A non-option subscribe with any other `sec_type` (or none) defaults
-    /// to stock, matching the wire default for a root with no security type.
+    /// A `STOCK` subscribe builds a stock contract.
     #[test]
-    fn non_option_defaults_to_stock_contract() {
-        for st in ["STOCK", ""] {
-            let c = non_option_contract(st, "AAPL");
-            assert_eq!(c.sec_type, SecType::Stock, "{st:?} must map to stock");
-            assert_eq!(&*c.symbol, "AAPL");
-        }
+    fn non_option_stock_builds_stock_contract() {
+        let c = non_option_contract("STOCK", "AAPL");
+        assert_eq!(c.sec_type, SecType::Stock, "STOCK must map to stock");
+        assert_eq!(&*c.symbol, "AAPL");
     }
 
     /// Unknown `req_type` values return ERROR with the accepted set —
@@ -988,6 +837,156 @@ mod tests {
     // -----------------------------------------------------------------------
     //  C1 — WS text frame cap
     // -----------------------------------------------------------------------
+
+    // -----------------------------------------------------------------------
+    //  REQ_RESPONSE stream-verification values
+    // -----------------------------------------------------------------------
+
+    /// A request is read field by field as the terminal reads it: every
+    /// field it reads is required, and a request it refuses is answered with
+    /// its `id`, or with -1 when it has none or the terminal has not read it
+    /// yet. `STOP` needs nothing else. A field is read as the terminal's JSON library reads it: an array of one
+    /// element as that element, a string as a number or a boolean, any number
+    /// as `false`, and a number as Java narrows it to an `int`.
+    #[test]
+    fn requests_are_read_as_the_terminal_reads_them() {
+        let stream = |req_id, add, subscriptions| {
+            Ok(Request::Stream {
+                req_id,
+                add,
+                subscriptions,
+            })
+        };
+        let quote = |contract| {
+            vec![Subscription::Contract {
+                contract,
+                kind: SubscriptionKind::Quote,
+            }]
+        };
+        let cases = [
+            (r#"{"msg_type":"STREAM""#, Err(-1)),
+            (r#"["STREAM"]"#, Err(-1)),
+            (
+                r#"{"sec_type":"STOCK","req_type":"QUOTE","add":true,"id":4,"contract":{"root":"AAPL"}}"#,
+                Err(-1),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"STOCK","req_type":"QUOTE","add":true,"contract":{"root":"AAPL"}}"#,
+                Err(-1),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"STOCK","req_type":"QUOTE","id":4,"contract":{"root":"AAPL"}}"#,
+                Err(4),
+            ),
+            (
+                r#"{"msg_type":"STREAM","req_type":"QUOTE","add":true,"id":4,"contract":{"root":"AAPL"}}"#,
+                Err(4),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"BOND","req_type":"QUOTE","add":true,"id":4,"contract":{"root":"AAPL"}}"#,
+                Err(4),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"STOCK","req_type":"QUOTE","add":true,"id":4,"contract":{"root":"AAPL"}}"#,
+                stream(4, true, quote(Contract::stock("AAPL"))),
+            ),
+            (
+                r#"{"msg_type":"STREAM_BULK","sec_type":"OPTION","req_type":"TRADE","add":false,"id":5}"#,
+                stream(
+                    5,
+                    false,
+                    vec![Subscription::Full {
+                        sec_type: SecType::Option,
+                        kind: FullSubscriptionKind::Trades,
+                    }],
+                ),
+            ),
+            (
+                r#"{"msg_type":["STREAM"],"sec_type":["stock"],"req_type":["quote"],"add":"TRUE","id":"4","contract":{"root":["AAPL"]}}"#,
+                stream(4, true, quote(Contract::stock("AAPL"))),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"STOCK","req_type":"QUOTE","add":1,"id":[4],"contract":{"root":"AAPL"}}"#,
+                stream(4, false, quote(Contract::stock("AAPL"))),
+            ),
+            (
+                r#"{"msg_type":"STREAM","sec_type":"OPTION","req_type":"QUOTE","add":true,"id":4,"contract":{"root":"SPY","expiration":"20261218","strike":4295537296.9,"right":["C"]}}"#,
+                stream(
+                    4,
+                    true,
+                    quote(Contract::option_raw("SPY", 20_261_218, true, 570_000)),
+                ),
+            ),
+            (r#"{"msg_type":"STREAM","id":7.9}"#, Err(7)),
+            (r#"{"msg_type":"STREAM","id":-7.9}"#, Err(-7)),
+            (r#"{"msg_type":"STREAM","id":4294967303}"#, Err(7)),
+            (r#"{"msg_type":"STREAM","id":-4294967303}"#, Err(-7)),
+            (
+                r#"{"msg_type":"STREAM","id":2147483648}"#,
+                Err(-2_147_483_648),
+            ),
+            (r#"{"msg_type":"STREAM","id":0.7E+1}"#, Err(7)),
+            (r#"{"msg_type":"STREAM","id":70e-1}"#, Err(7)),
+            (r#"{"msg_type":"STREAM","id":1e10}"#, Err(1_410_065_408)),
+            (r#"{"msg_type":"STREAM","id":1e2147483648}"#, Err(-1)),
+            (r#"{"msg_type":"STREAM","id":1.5e-2147483647}"#, Err(-1)),
+            (r#"{"msg_type":"STREAM","id":"7.0"}"#, Err(-1)),
+            (r#"{"msg_type":"STOP"}"#, Ok(Request::Stop)),
+            (r#"{"msg_type":"stop","id":2}"#, Ok(Request::Stop)),
+            (r#"{"msg_type":["stop"]}"#, Ok(Request::Stop)),
+            (r#"{"msg_type":"STOP","sec_type":null}"#, Err(-1)),
+        ];
+        for (json, expected) in cases {
+            assert_eq!(
+                read_request(json, StrikeFormat::Terminal).map_err(|(req_id, _)| req_id),
+                expected,
+                "{json}"
+            );
+        }
+    }
+
+    /// A request is answered with the streaming server's answers
+    /// to its subscriptions: `SUBSCRIBED` when it took them all, the first
+    /// refusal otherwise, and nothing when, with no refusal, one went
+    /// unanswered.
+    #[tokio::test]
+    async fn a_request_is_answered_as_the_server_answered_it() {
+        use StreamResponseType::{Error, InvalidPerms, MaxStreamsReached, Subscribed};
+        let message = |response: &str| {
+            Some(format!(
+                r#"{{"header":{{"type":"REQ_RESPONSE","status":"CONNECTED","response":"{response}","req_id":9}}}}"#
+            ))
+        };
+        let cases = [
+            (vec![Some(Subscribed)], message("SUBSCRIBED")),
+            (
+                vec![Some(MaxStreamsReached)],
+                message("MAX_STREAMS_REACHED"),
+            ),
+            (vec![None], None),
+            (
+                vec![Some(Subscribed), Some(InvalidPerms)],
+                message("INVALID_PERMS"),
+            ),
+            (vec![Some(Error), Some(InvalidPerms)], message("ERROR")),
+            (vec![None, Some(Error)], message("ERROR")),
+            (vec![Some(Subscribed), None], None),
+        ];
+        for (answers, expected) in cases {
+            let answered = answers
+                .iter()
+                .map(|server_answer| {
+                    let (sender, receiver) = oneshot::channel();
+                    // An answer the server never gave closes the channel.
+                    if let Some(server_answer) = server_answer {
+                        sender.send(*server_answer).unwrap();
+                    }
+                    receiver
+                })
+                .collect();
+            assert_eq!(answer(9, answered).await, expected, "{answers:?}");
+        }
+    }
 
     #[test]
     fn ws_text_cap_is_tight() {

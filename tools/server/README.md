@@ -104,7 +104,7 @@ Mirrored 1:1 from the JVM terminal: unauthenticated `GET`, bare `text/plain` bod
 
 ```
 GET /v3/terminal/shutdown       # "OK"; kills the server process
-GET /v3/terminal/fpss/status    # streaming channel health: CONNECTED / UNVERIFIED / DISCONNECTED / ERROR
+GET /v3/terminal/fpss/status    # streaming channel health: CONNECTED / DISCONNECTED
 GET /v3/terminal/mdds/status    # CONNECTED: signed in to the market-data service at start (does not follow an outage)
 ```
 
