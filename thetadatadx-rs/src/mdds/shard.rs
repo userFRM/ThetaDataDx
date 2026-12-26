@@ -1357,15 +1357,10 @@ pub(crate) struct TypedBand<T> {
 /// One band's `root` (symbol) column summary, folded chunk by chunk while
 /// each chunk is decode-hot.
 ///
-/// The single-stream buffered path classifies the merged table's root
-/// column in one pass (`decode::extract::root_symbol`): absent,
-/// constant across every row, or per-row varying. The shard path folds
-/// the same classification incrementally: the constant column the
-/// single-underlying history endpoints broadcast stays one `Uniform`
-/// value per band, and per-row values only materialize on the first
-/// observed divergence — the uniform prefix expands then — so the final
-/// classification and its per-row values match the one-pass result
-/// exactly.
+/// Buffered calls, on one stream or sharded, fold their chunks into this:
+/// the constant column the single-underlying history endpoints broadcast
+/// stays one `Uniform` value, and per-row values only materialize on the
+/// first observed divergence, when the uniform prefix expands.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) enum RootColumn {
     /// No cells observed: the band has no rows, or its schema carries no

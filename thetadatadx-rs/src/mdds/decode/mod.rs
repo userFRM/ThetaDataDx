@@ -1,4 +1,4 @@
-//! `ResponseData` → `DataTable` → tick decoders.
+//! `ResponseData` to typed rows, and to a `DataTable` for the raw table calls.
 //!
 //! Split of the original `thetadatadx-rs/src/decode.rs` god-file:
 //!
