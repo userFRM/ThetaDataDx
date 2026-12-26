@@ -32,6 +32,7 @@ use serde::Serialize;
 use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::OnceCell;
+use tokio::task::{JoinError, JoinSet};
 use zeroize::Zeroizing;
 
 use thetadatadx::columns::{Ticks, WireColumns};
@@ -1901,7 +1902,24 @@ async fn main() {
 
     let stdout = std::io::stdout();
 
-    while let Ok(Some(raw_line)) = lines.next_line().await {
+    // Tool calls run side by side, so a slow one holds up neither the others
+    // nor the requests below, which are answered in the order they arrive.
+    let mut calls = JoinSet::new();
+    let emit_call = |call: Result<Option<JsonRpcResponse>, JoinError>| {
+        if let Some(resp) = call.expect("a tool call panicked") {
+            emit_response(&stdout, &resp);
+        }
+    };
+
+    loop {
+        let line = tokio::select! {
+            Some(call) = calls.join_next() => {
+                emit_call(call);
+                continue;
+            }
+            line = lines.next_line() => line,
+        };
+        let Ok(Some(raw_line)) = line else { break };
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -1918,11 +1936,26 @@ async fn main() {
 
         let is_notification = req.id.is_none();
 
+        if req.method == "tools/call" {
+            let client = Arc::clone(&client);
+            let connect_settled = connect_settled.clone();
+            calls.spawn(async move {
+                let resp = handle_request(&req, &client, &connect_settled, start_time).await;
+                (!is_notification).then_some(resp)
+            });
+            continue;
+        }
+
         let resp = handle_request(&req, &client, &connect_settled, start_time).await;
 
         if !is_notification {
             emit_response(&stdout, &resp);
         }
+    }
+
+    // A client may write its requests and close stdin before it reads.
+    while let Some(call) = calls.join_next().await {
+        emit_call(call);
     }
 
     tracing::info!("stdin closed, shutting down");

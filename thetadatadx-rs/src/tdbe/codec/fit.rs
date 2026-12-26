@@ -14,8 +14,9 @@
 //! | 0xD    | END — flush current integer, terminate, return field count        |
 //! | 0xE    | NEGATIVE — next flushed integer is negated                        |
 //!
-//! Digits accumulate into a buffer. On flush:
-//! `value = digit[0]*10^(n-1) + digit[1]*10^(n-2) + ... + digit[n-1]`
+//! Digits accumulate as they arrive, `value = value * 10 + digit`, in wrapping
+//! i32 like the reference client's 32-bit accumulator. A field without digits
+//! flushes as 0, so back-to-back separators emit a 0 field.
 //!
 //! # Special Prefix
 //!
@@ -106,7 +107,7 @@ impl<'a> FitReader<'a> {
         }
 
         let mut idx: usize = 0;
-        let mut digits = [0u8; MAX_DIGITS];
+        let mut value: i32 = 0;
         let mut count: usize = 0;
         let mut negative = false;
         let mut row_overflowed = false;
@@ -124,7 +125,7 @@ impl<'a> FitReader<'a> {
                 high,
                 alloc,
                 &mut idx,
-                &mut digits,
+                &mut value,
                 &mut count,
                 &mut negative,
                 &mut row_overflowed,
@@ -136,7 +137,7 @@ impl<'a> FitReader<'a> {
                 low,
                 alloc,
                 &mut idx,
-                &mut digits,
+                &mut value,
                 &mut count,
                 &mut negative,
                 &mut row_overflowed,
@@ -150,7 +151,7 @@ impl<'a> FitReader<'a> {
         // row is truncated: `row_complete` stays `false` so callers can reject
         // it rather than emit a partial/zero-filled tick.
         if count > 0 || negative {
-            let val = flush_digits(&digits, count, negative);
+            let val = signed(value, negative);
             if idx < alloc.len() {
                 alloc[idx] = val;
             }
@@ -167,7 +168,7 @@ impl<'a> FitReader<'a> {
         nibble: u8,
         alloc: &mut [i32],
         idx: &mut usize,
-        digits: &mut [u8; MAX_DIGITS],
+        value: &mut i32,
         count: &mut usize,
         negative: &mut bool,
         row_overflowed: &mut bool,
@@ -176,7 +177,7 @@ impl<'a> FitReader<'a> {
             0..=9 => {
                 // Accumulate decimal digit.
                 if *count < MAX_DIGITS {
-                    digits[*count] = nibble;
+                    *value = value.wrapping_mul(10).wrapping_add(i32::from(nibble));
                     *count += 1;
                 } else {
                     // The reference client has no budget here: it indexes a
@@ -190,22 +191,24 @@ impl<'a> FitReader<'a> {
             }
             FIELD_SEP => {
                 // Flush current integer, advance to next slot.
-                let val = flush_digits(digits, *count, *negative);
+                let val = signed(*value, *negative);
                 if *idx < alloc.len() {
                     alloc[*idx] = val;
                 }
                 *idx += 1;
+                *value = 0;
                 *count = 0;
                 *negative = false;
                 false
             }
             ROW_SEP => {
                 // Flush current integer.
-                let val = flush_digits(digits, *count, *negative);
+                let val = signed(*value, *negative);
                 if *idx < alloc.len() {
                     alloc[*idx] = val;
                 }
                 *idx += 1;
+                *value = 0;
                 *count = 0;
                 *negative = false;
                 // Zero-fill up to index SPACING-1, advancing idx to SPACING.
@@ -227,7 +230,7 @@ impl<'a> FitReader<'a> {
             }
             END => {
                 // Flush and terminate.
-                let val = flush_digits(digits, *count, *negative);
+                let val = signed(*value, *negative);
                 if *idx < alloc.len() {
                     alloc[*idx] = val;
                 }
@@ -262,26 +265,14 @@ impl<'a> FitReader<'a> {
     }
 }
 
-/// Convert accumulated decimal digits to an i32 value.
-///
-/// `digits[0..count]` are decimal digits (0-9), accumulated left-to-right.
-/// Result = digit[0] * 10^(count-1) + digit[1] * 10^(count-2) + ... + digit[count-1].
-/// If `negative`, the result is negated.
-///
-/// Accumulates in wrapping i32, like the reference client's 32-bit accumulator.
-///
-/// An empty digit buffer (count == 0) flushes as 0, so back-to-back
-/// separators in the wire format emit a 0 field.
+/// The accumulated magnitude with its sign applied.
 #[inline]
-fn flush_digits(digits: &[u8; MAX_DIGITS], count: usize, negative: bool) -> i32 {
-    let mut val: i32 = 0;
-    for &digit in digits.iter().take(count) {
-        val = val.wrapping_mul(10).wrapping_add(i32::from(digit));
-    }
+fn signed(value: i32, negative: bool) -> i32 {
     if negative {
-        val = val.wrapping_neg();
+        value.wrapping_neg()
+    } else {
+        value
     }
-    val
 }
 
 /// Apply delta decompression to a tick row.
@@ -346,46 +337,6 @@ mod tests {
             !reader.row_complete,
             "a run the reference cannot represent must leave the row unusable"
         );
-    }
-
-    /// A digit run that exceeds the signed 32-bit range wraps, because the
-    /// reference client accumulates into a 32-bit signed integer. Clamping
-    /// would return a number the reference never produces from these bytes,
-    /// and the value seeds the delta baseline for the contract, so the
-    /// disagreement compounds across every later row for that field.
-    #[test]
-    fn flush_digits_wraps_like_the_reference_accumulator() {
-        // 4294967295 is ten digits, the widest run the reference's own
-        // power-of-ten table can address, and it is 2^32 - 1.
-        let mut d = [0u8; MAX_DIGITS];
-        for (slot, digit) in d.iter_mut().zip([4, 2, 9, 4, 9, 6, 7, 2, 9, 5]) {
-            *slot = digit;
-        }
-        assert_eq!(flush_digits(&d, MAX_DIGITS, false), -1);
-
-        // 2147483648 is i32::MAX + 1, which wraps to i32::MIN.
-        let mut d = [0u8; MAX_DIGITS];
-        for (slot, digit) in d.iter_mut().zip([2, 1, 4, 7, 4, 8, 3, 6, 4, 8]) {
-            *slot = digit;
-        }
-        assert_eq!(flush_digits(&d, MAX_DIGITS, false), i32::MIN);
-    }
-
-    #[test]
-    fn flush_digits_basic() {
-        let mut d = [0u8; MAX_DIGITS];
-        // Empty → 0
-        assert_eq!(flush_digits(&d, 0, false), 0);
-        // Single digit 7
-        d[0] = 7;
-        assert_eq!(flush_digits(&d, 1, false), 7);
-        assert_eq!(flush_digits(&d, 1, true), -7);
-        // 123
-        d[0] = 1;
-        d[1] = 2;
-        d[2] = 3;
-        assert_eq!(flush_digits(&d, 3, false), 123);
-        assert_eq!(flush_digits(&d, 3, true), -123);
     }
 
     #[test]
@@ -860,14 +811,6 @@ mod tests {
     /// the high nibble of the final byte and a benign filler nibble (0)
     /// in the low position when needed — matching the layout the
     /// production decoder accepts (see `single_field_end` above).
-    ///
-    /// Restricted to values strictly greater than `i32::MIN` because
-    /// `flush_digits` represents the magnitude as a positive `i64`; the
-    /// underlying wire format itself can carry `i32::MIN` only via the
-    /// usual two-step (`-`, `2147483648` digits), which the production
-    /// decoder accepts. The strategy below intentionally excludes
-    /// `i32::MIN` so the encoder helper can be the simplest possible
-    /// shape without diverging from `flush_digits`'s saturation rules.
     fn encode_fit_row(values: &[i32]) -> Vec<u8> {
         let mut nibbles: Vec<u8> = Vec::new();
 
@@ -905,14 +848,8 @@ mod tests {
     }
 
     /// Strategy for a single FIT row of `1..=8` `i32` field values.
-    ///
-    /// Excludes `i32::MIN` to avoid the asymmetric absolute-value edge
-    /// case (`i32::MIN.abs()` overflows in `i32`); the production
-    /// decoder saturates large magnitudes via `flush_digits`'s i64
-    /// accumulator, so excluding the single value `i32::MIN` does not
-    /// reduce coverage of the digit-accumulation path.
     fn arbitrary_fit_row() -> impl Strategy<Value = Vec<i32>> {
-        proptest::collection::vec((i32::MIN + 1)..=i32::MAX, 1..=8)
+        proptest::collection::vec(any::<i32>(), 1..=8)
     }
 
     proptest! {
@@ -936,33 +873,31 @@ mod tests {
             prop_assert_eq!(&alloc[..row.len()], row.as_slice());
         }
 
-        /// `flush_digits` is monotone in `count` for non-negative input
-        /// while the accumulator stays inside the signed 32-bit range:
-        /// appending a digit produces a value `>=` the prior accumulator.
-        ///
-        /// The qualifier is the whole point. Past that range the accumulator
-        /// wraps, because the reference client sums into a 32-bit signed
-        /// accumulator and this decoder matches it. An unqualified
-        /// monotonicity property asserts the opposite and would have to be
-        /// satisfied by clamping, which is a value chosen here rather than
-        /// the one the reference produces from the same bytes.
+        /// A run of up to ten digits, leading zeros included, decodes to its
+        /// value in wrapping 32-bit arithmetic, because the reference client
+        /// accumulates into a 32-bit signed integer. Clamping would return a
+        /// number the reference never produces from these bytes, and the value
+        /// seeds the delta baseline for the contract, so the disagreement
+        /// compounds across every later row for that field.
         #[test]
-        fn flush_digits_monotone_while_in_range(
-            digits in proptest::collection::vec(0u8..=9u8, 1..=MAX_DIGITS)
+        fn digit_runs_wrap_like_the_reference_accumulator(
+            digits in proptest::collection::vec(0u8..=9u8, 1..=MAX_DIGITS),
+            negative in any::<bool>(),
         ) {
-            let mut buf = [0u8; MAX_DIGITS];
-            buf[..digits.len()].copy_from_slice(&digits);
-            let mut exact: i64 = 0;
-            for k in 1..digits.len() {
-                exact = exact * 10 + i64::from(digits[k - 1]);
-                let next_exact = exact * 10 + i64::from(digits[k]);
-                if next_exact > i64::from(i32::MAX) {
-                    break;
-                }
-                let prev = flush_digits(&buf, k, false);
-                let next = flush_digits(&buf, k + 1, false);
-                prop_assert!(next >= prev);
-            }
+            let mut nibbles = if negative { vec![NEGATIVE] } else { vec![] };
+            nibbles.extend(&digits);
+            nibbles.push(END);
+            let bytes: Vec<u8> = nibbles
+                .chunks(2)
+                .map(|pair| pack(pair[0], *pair.get(1).unwrap_or(&0)))
+                .collect();
+            let exact = digits.iter().fold(0i64, |n, &d| n * 10 + i64::from(d));
+
+            let mut alloc = [0i32; 1];
+            let mut reader = FitReader::new(&bytes);
+            prop_assert_eq!(reader.read_changes(&mut alloc), 1);
+            prop_assert!(reader.row_complete);
+            prop_assert_eq!(alloc[0], if negative { -exact } else { exact } as i32);
         }
     }
 }

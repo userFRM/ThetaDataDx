@@ -25,7 +25,7 @@
 //!   on one.
 //! - [`endpoints`]: a hand-written example RPC.
 //!
-//! Per-chunk decode (zstd decompress + prost `DataTable` decode) runs
+//! Per-chunk decode (zstd decompress, then rows from the bytes) runs
 //! inline on the request task rather than on a dedicated decoder pool,
 //! keeping each chunk on the connection that produced it and avoiding
 //! cross-thread hand-off at every production-reachable concurrency.

@@ -7,16 +7,20 @@
 //! These exercise the full `connect_h2c` -> `server_streaming` ->
 //! `Stream::next` path with no external dependencies.
 
+use std::future::IntoFuture;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use futures::future::join_all;
 use prost::Message;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use thetadatadx::grpc::{Channel, ChannelError, ChannelPool};
 use thetadatadx::wire::{DataValueList, ResponseData};
+use thetadatadx::{AuthErrorKind, Credentials, DirectConfig, Error, MarketDataClient};
 
 #[path = "common/grpc_mock.rs"]
 mod harness;
@@ -1222,6 +1226,147 @@ async fn channel_pool_distributes_across_members() {
     drop(leases);
 }
 
+/// A market-data server for a whole client: it takes any number of
+/// connections, answers every request with an empty response and
+/// publishes how many connections it has accepted.
+async fn spawn_counting_server() -> (u16, watch::Receiver<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let (count, accepted) = watch::channel(0);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            count.send_modify(|n| *n += 1);
+            tokio::spawn(serve_one_connection(
+                socket,
+                Vec::new(),
+                0,
+                String::new(),
+                MockBehaviour::default(),
+            ));
+        }
+    });
+    (port, accepted)
+}
+
+/// A login service that answers every login with `status`; returns its
+/// URL. The nth login is answered only once `dialled` counts n market-data
+/// connections, so a connect that dials after the login never finishes.
+async fn spawn_login_server(status: &'static str, mut dialled: watch::Receiver<usize>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("local addr"));
+    tokio::spawn(async move {
+        let mut logins = 0;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            logins += 1;
+            // The request ends with the closing brace of its JSON body.
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") {
+                socket.read_buf(&mut request).await.expect("read login");
+            }
+            if dialled.wait_for(|&n| n >= logins).await.is_err() {
+                return;
+            }
+            let body = r#"{"sessionId":"00000000-0000-0000-0000-000000000000"}"#;
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .write_all(reply.as_bytes())
+                .await
+                .expect("write login reply");
+        }
+    });
+    url
+}
+
+/// Connect must dial while the login is in flight and return once one
+/// market-data connection is open, and the pool must then open the others
+/// by itself: once each, whether or not requests arrive meanwhile, and
+/// only for as long as the client lives.
+///
+/// The test runs on one thread, so nothing is dialled between the moment
+/// connect returns and the next await.
+#[tokio::test]
+async fn connect_opens_one_connection_and_the_pool_opens_the_rest() {
+    const POOL: usize = 4;
+
+    let (port, mut accepted) = spawn_counting_server().await;
+    let mut config = DirectConfig::production();
+    config.auth.nexus_url = spawn_login_server("200 OK", accepted.clone()).await;
+    config.set_market_data_host("127.0.0.1");
+    config.market_data.port = port;
+    config.market_data.tls = false;
+    config.market_data.max_concurrent_requests = Some(POOL as u32);
+    let creds = Credentials::new("user@example.com", "password");
+
+    let dropped = MarketDataClient::connect(&creds, config.clone()).await;
+    drop(dropped.expect("first connect"));
+    let client = MarketDataClient::connect(&creds, config)
+        .await
+        .expect("second connect");
+    let opened = *accepted.borrow();
+    assert!(
+        opened <= 2,
+        "each connect must wait for one connection only; two of them opened {opened}"
+    );
+
+    let send = |requests: usize| {
+        join_all((0..requests).map(|_| client.stock_list_symbols().into_future()))
+    };
+    // More requests than open channels: the rest wait for theirs.
+    for response in send(POOL).await {
+        response.expect("a request sent straight after connect");
+    }
+    let all_open = accepted.wait_for(|&opened| opened > POOL);
+    tokio::time::timeout(Duration::from_secs(60), all_open)
+        .await
+        .expect("the pool must open its other channels without a request")
+        .expect("the server is running");
+    // One request per channel.
+    for response in send(POOL).await {
+        response.expect("a request on every channel");
+    }
+    assert_eq!(
+        *accepted.borrow(),
+        1 + POOL,
+        "one connection for the dropped client and one per channel for the other"
+    );
+}
+
+/// A client outlives the runtime it was connected on: the channels that
+/// runtime did not get to open are there for the requests made on another.
+#[test]
+fn a_client_moved_to_another_runtime_keeps_its_width() {
+    const POOL: usize = 4;
+
+    let runtime = || tokio::runtime::Runtime::new().expect("runtime");
+    let servers = runtime();
+    let (port, mut accepted) = servers.block_on(spawn_counting_server());
+    let mut config = DirectConfig::production();
+    config.auth.nexus_url = servers.block_on(spawn_login_server("200 OK", accepted.clone()));
+    config.set_market_data_host("127.0.0.1");
+    config.market_data.port = port;
+    config.market_data.tls = false;
+    config.market_data.max_concurrent_requests = Some(POOL as u32);
+    let creds = Credentials::new("user@example.com", "password");
+
+    let client = runtime()
+        .block_on(MarketDataClient::connect(&creds, config))
+        .expect("connect");
+    runtime().block_on(async {
+        for _ in 0..POOL {
+            client.stock_list_symbols().await.expect("a request");
+        }
+        // The first connection ended with its runtime and is dialled again.
+        let all_open = accepted.wait_for(|&opened| opened > POOL);
+        tokio::time::timeout(Duration::from_secs(60), all_open)
+            .await
+            .expect("every channel must carry requests")
+            .expect("the server is running");
+    });
+}
+
 // ─── h2 protocol-level coverage: PING / WINDOW_UPDATE / MAX_CONCURRENT_STREAMS ──
 //
 // The three tests below exercise h2 control-frame paths the rest of
@@ -1432,4 +1577,46 @@ async fn channel_pool_routes_around_saturated_member() {
     // end of the test (the live mock listener is dropped here, not
     // earlier by an aggressive optimiser pass).
     let _slow_addr = slow_mock.addr;
+}
+
+/// A failed login must be the error connect returns, and must not wait for
+/// a market-data dial that is still in progress or be hidden by one that
+/// has already failed.
+#[tokio::test]
+async fn failed_login_is_reported_whatever_the_market_data_dial_does() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    // Accepts the connection and never answers the TLS handshake.
+    let silent = listener.local_addr().expect("local addr").port();
+    // Bound and released, so nothing listens there.
+    let refused = {
+        let released = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        released.local_addr().expect("local addr").port()
+    };
+    let (_count, dialled) = watch::channel(usize::MAX);
+    let nexus_url = spawn_login_server("401 Unauthorized", dialled).await;
+
+    for port in [silent, refused] {
+        let mut config = DirectConfig::production();
+        config.auth.nexus_url = nexus_url.clone();
+        config.set_market_data_host("127.0.0.1");
+        config.market_data.port = port;
+        config.market_data.connect_timeout_secs = 300;
+        let creds = Credentials::new("user@example.com", "password");
+        let connect = MarketDataClient::connect(&creds, config);
+        let error = tokio::time::timeout(Duration::from_secs(60), connect)
+            .await
+            .expect("a failed login must not wait for the market-data dial")
+            .err()
+            .expect("connect must fail when the login fails");
+        assert!(
+            matches!(
+                error,
+                Error::Auth {
+                    kind: AuthErrorKind::InvalidCredentials,
+                    ..
+                }
+            ),
+            "port {port}: expected the login's error, got {error:?}"
+        );
+    }
 }

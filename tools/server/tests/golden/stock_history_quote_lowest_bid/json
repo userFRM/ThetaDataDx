@@ -1,0 +1,4 @@
+200 OK
+content-type: application/json
+
+{"response":[{"ask":213.89,"ask_condition":0,"ask_exchange":1,"ask_size":15,"bid":-21474836.48,"bid_condition":0,"bid_exchange":11,"bid_size":2,"timestamp":"2024-06-14T09:30:00.000"}]}

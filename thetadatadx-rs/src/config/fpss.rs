@@ -145,11 +145,10 @@ pub struct StreamingConfig {
     /// This is the client's outbound ping cadence to the server, and the
     /// server may disconnect if it falls silent. Default `100`, matching
     /// the terminal's pinger (a fixed 100 ms period after a 2 s warm-up).
-    /// The ping also flushes any queued outbound control frames, so this
-    /// interval bounds subscribe / unsubscribe latency. Reverse-direction
-    /// liveness is the inbound frame stream, which [`Self::timeout_ms`]
-    /// guards. Validated to the range `[100, 300_000]` ms — sub-100 ms
-    /// values are rejected so a misconfiguration does not flood the upstream.
+    /// Reverse-direction liveness is the inbound frame stream, which
+    /// [`Self::timeout_ms`] guards. Validated to the range
+    /// `[100, 300_000]` ms — sub-100 ms values are rejected so a
+    /// misconfiguration does not flood the upstream.
     pub ping_interval_ms: u64,
 
     /// Per-server TCP connect timeout in milliseconds. Default `2000`.

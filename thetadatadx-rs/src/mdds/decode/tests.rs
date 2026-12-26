@@ -8,8 +8,10 @@ use super::dual_type_columns::{parse_iso_date, parse_time_text};
 #[cfg(feature = "__internal")]
 use super::extract_number_column;
 use super::rows::{DecodeRow, decode_chunk};
+use super::transport::decompress_response_with_max;
 use super::wire::{Cell, WireTable};
 use crate::columns::WireColumns;
+use crate::error::{DecompressErrorKind, Error};
 use crate::proto;
 use crate::tdbe::types::tick::{
     CalendarDay, EodTick, GreeksAllTick, GreeksFirstOrderTick, GreeksSecondOrderTick,
@@ -1778,12 +1780,17 @@ fn parse_option_contracts_v3_accepts_numeric_expiration_real_date() {
     // Sanity check the numeric arm still produces a valid contract for
     // a real Gregorian expiration.
     let table = proto::DataTable {
-        headers: vec!["root".into(), "expiration".into()],
-        data_table: vec![row_of(vec![dv_text("AAPL"), dv_number(20_240_229)])],
+        headers: vec!["root".into(), "expiration".into(), "strike".into()],
+        data_table: vec![row_of(vec![
+            dv_text("AAPL"),
+            dv_number(20_240_229),
+            dv_price(17_250, 8),
+        ])],
     };
     let contracts = decode::<OptionContract>(&table).unwrap();
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts[0].expiration, 20_240_229);
+    assert_eq!(contracts[0].strike, 172.5);
 }
 
 #[test]
@@ -2586,4 +2593,29 @@ fn parse_eod_handles_number_typed_columns() {
     assert!((ticks[0].open - 15000.0).abs() < 1e-10);
     assert!((ticks[0].close - 15100.0).abs() < 1e-10);
     assert_eq!(ticks[0].date, 20240301);
+}
+
+#[test]
+fn a_frame_larger_than_its_advertised_size_is_refused() {
+    let payload = [7u8; 4096];
+    let with_size = zstd::bulk::compress(&payload, 0).unwrap();
+    // A streaming encoder does not record the decompressed size.
+    let without_size = zstd::stream::encode_all(payload.as_slice(), 0).unwrap();
+    for compressed_data in [with_size, without_size] {
+        let mut response = proto::ResponseData {
+            compression_description: Some(proto::CompressionDescription {
+                algo: proto::CompressionAlgo::Zstd as i32,
+                level: 0,
+            }),
+            original_size: 4095,
+            compressed_data,
+        };
+        assert!(matches!(
+            decompress_response_with_max(&mut response, 1024 * 1024),
+            Err(Error::Decompress {
+                kind: DecompressErrorKind::Zstd(_),
+                ..
+            })
+        ));
+    }
 }

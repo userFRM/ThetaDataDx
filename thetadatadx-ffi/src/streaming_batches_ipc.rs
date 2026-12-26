@@ -18,7 +18,7 @@ use arrow_schema::Schema;
 /// The streaming reader passes `estimated_ipc_len(num_rows)` so the IPC body is
 /// written without re-growing from empty; its seed is keyed on the row COUNT
 /// rather than `get_array_memory_size()`, which would seed from the builder's
-/// preallocated column capacity (now batch-size-wide) and over-allocate a
+/// preallocated column capacity (up to batch-size-wide) and over-allocate a
 /// one-row linger-flushed batch by orders of magnitude. The per-tick and
 /// flat-file terminals (whose schemas differ from the calibrated 32-column
 /// streaming schema) pass `0` and let the writer grow the buffer.
