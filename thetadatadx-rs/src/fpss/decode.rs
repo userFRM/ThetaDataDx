@@ -124,33 +124,22 @@ fn gateway_index_market_value(price: i32, price_type: i32) -> Option<i32> {
 /// # Algorithm
 ///
 /// Market value is a calculated theoretical price derived from the quote
-/// bid/ask, not a raw field. This is the SDK's own market-value
-/// calculation, computed to agree with the JVM terminal's per-contract
-/// market value so the no-JVM SDK and the JVM terminal report the same
-/// number for the same quote.
-///
-/// The market ask is derived first and replaces the ask cell, then the
-/// market bid is derived from the original bid and the *original* ask.
-/// Two ordering facts are load-bearing:
-///
-/// * The market bid is computed after the ask cell already holds
-///   `market_ask`, so every ask the bid branches re-read (the
-///   bid-equals-ask short-circuit, the `bid < ask` comparison, and the
-///   `max(ask - 1, 0)` clamp) is `market_ask`, never the raw ask.
-/// * The raw ask is used only for the bid-equals-ask equality test.
+/// bid/ask, not a raw field, computed to agree with the terminal's
+/// per-contract market value for the same quote.
 ///
 /// ```text
+/// widen = ask_size > bid_size, unless the bid is above the ask by 1 or 2
+///
 /// market_ask:
-///     if (ask_size > bid_size)     ask + 1
+///     if (widen)                   ask + 1
 ///     else if (ask <= 2)           ask
 ///     else                         ask - 1
 ///
-/// // the ask cell now holds market_ask; `raw_ask` is the original ask.
 /// market_bid:
-///     if (bid == raw_ask)          market_ask
-///     else if (ask_size > bid_size) (bid <= 1) ? bid : bid - 1
+///     if (bid == ask)              market_ask
+///     else if (widen)              (bid <= 1) ? bid : bid - 1
 ///     else if (bid == 0)           0
-///     else if (bid < market_ask)   min(max(market_ask - 1, 0), bid + 1)
+///     else if (bid < ask)          min(max(market_ask - 1, 0), bid + 1)
 ///     else                         bid + 1
 /// ```
 ///
@@ -171,7 +160,9 @@ fn gateway_index_market_value(price: i32, price_type: i32) -> Option<i32> {
 // in release, which is strictly worse.
 #[inline]
 fn calculate_market_value(bid: i32, ask: i32, bid_size: i32, ask_size: i32) -> (i32, i32) {
-    let market_ask = if ask_size > bid_size {
+    let widen = ask_size > bid_size && !matches!(bid.wrapping_sub(ask), 1 | 2);
+
+    let market_ask = if widen {
         ask.saturating_add(1)
     } else if ask <= 2 {
         ask
@@ -180,16 +171,12 @@ fn calculate_market_value(bid: i32, ask: i32, bid_size: i32, ask_size: i32) -> (
     };
 
     let market_bid = if bid == ask {
-        // Bid equals the original ask: the market bid takes the value the
-        // ask cell now holds, i.e. `market_ask`.
         market_ask
-    } else if ask_size > bid_size {
+    } else if widen {
         if bid <= 1 { bid } else { bid.saturating_sub(1) }
     } else if bid == 0 {
         0
-    } else if bid < market_ask {
-        // Compare and clamp against the already-derived `market_ask`, not
-        // the raw ask, so the result agrees with the terminal.
+    } else if bid < ask {
         market_ask
             .saturating_sub(1)
             .max(0)
@@ -1947,74 +1934,43 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Market value calc — pure-function unit tests covering every branch of
-    // the market bid/ask calculation. Expected values are computed by hand
-    // from the formula (see `calculate_market_value` doc) in wire-integer
-    // units, pinning agreement with the terminal's market value.
-    // -----------------------------------------------------------------------
-
+    /// Every branch of the market value calculation, with the terminal's own
+    /// result for the same quote.
     #[test]
-    fn calculate_market_value_balanced_book_below_ask() {
-        // bid < market_ask, balanced sizes, ask > 2.
-        // market_ask = ask-1 = 15029; market_bid = min(max(15028,0), 15026) = 15026.
-        let (mb, ma) = calculate_market_value(15_025, 15_030, 10, 10);
-        assert_eq!(ma, 15_029);
-        assert_eq!(mb, 15_026);
-        assert_eq!(market_value_midpoint(mb, ma), 15_027);
-    }
-
-    #[test]
-    fn calculate_market_value_ask_heavy_imbalance() {
-        // ask_size > bid_size: market_ask = ask+1; market_bid = bid-1.
-        let (mb, ma) = calculate_market_value(15_025, 15_030, 5, 40);
-        assert_eq!(ma, 15_031);
-        assert_eq!(mb, 15_024);
-        assert_eq!(market_value_midpoint(mb, ma), 15_027);
-    }
-
-    #[test]
-    fn calculate_market_value_locked_bid_equals_ask() {
-        // bid == raw ask short-circuits market_bid to the overwritten ask cell
-        // (market_ask), which itself is ask-1 here.
-        let (mb, ma) = calculate_market_value(15_030, 15_030, 10, 10);
-        assert_eq!(ma, 15_029);
-        assert_eq!(mb, 15_029);
-        assert_eq!(market_value_midpoint(mb, ma), 15_029);
-    }
-
-    #[test]
-    fn calculate_market_value_bid_at_or_above_market_ask() {
-        // Balanced sizes, bid not < market_ask → market_bid = bid+1.
-        let (mb, ma) = calculate_market_value(15_030, 15_031, 10, 10);
-        assert_eq!(ma, 15_030);
-        assert_eq!(mb, 15_031);
-        assert_eq!(market_value_midpoint(mb, ma), 15_030);
-    }
-
-    #[test]
-    fn calculate_market_value_tiny_ask_unchanged() {
-        // ask <= 2 and balanced sizes leaves the ask cell unchanged.
-        // bid(1) < market_ask(2) → min(max(2-1,0), 1+1) = min(1,2) = 1.
-        let (mb, ma) = calculate_market_value(1, 2, 10, 10);
-        assert_eq!(ma, 2);
-        assert_eq!(mb, 1);
-    }
-
-    #[test]
-    fn calculate_market_value_zero_bid_balanced_stays_zero() {
-        // Balanced sizes, bid == 0 → market_bid = 0.
-        let (mb, ma) = calculate_market_value(0, 50, 10, 10);
-        assert_eq!(ma, 49);
-        assert_eq!(mb, 0);
-    }
-
-    #[test]
-    fn calculate_market_value_ask_heavy_bid_one_floor() {
-        // ask_size > bid_size and bid <= 1 → market_bid = bid (no decrement).
-        let (mb, ma) = calculate_market_value(1, 30, 1, 9);
-        assert_eq!(ma, 31);
-        assert_eq!(mb, 1);
+    fn calculate_market_value_agrees_with_the_terminal() {
+        // (bid, ask, bid_size, ask_size) -> (market_bid, market_ask, midpoint)
+        for (quote, expected) in [
+            // Wider than a cent, ask size not larger: both sides move inwards.
+            ((15_025, 15_030, 10, 10), (15_026, 15_029, 15_027)),
+            // One cent wide: the bid stays below the ask.
+            ((775, 776, 10, 5), (774, 775, 774)),
+            // Larger ask size: both sides move outwards.
+            ((15_025, 15_030, 5, 40), (15_024, 15_031, 15_027)),
+            ((1, 30, 1, 9), (1, 31, 16)),
+            // Locked.
+            ((15_030, 15_030, 10, 10), (15_029, 15_029, 15_029)),
+            ((15_030, 15_030, 5, 40), (15_031, 15_031, 15_031)),
+            // Crossed by one or two ticks: inwards whatever the sizes.
+            ((777, 776, 5, 10), (778, 775, 776)),
+            ((778, 776, 5, 10), (779, 775, 777)),
+            // Crossed by more: the sizes decide again.
+            ((779, 776, 5, 10), (778, 777, 777)),
+            // The floors at a price of a tick or two, and an empty bid.
+            ((1, 2, 10, 10), (1, 2, 1)),
+            ((0, 50, 10, 10), (0, 49, 24)),
+        ] {
+            let (bid, ask, bid_size, ask_size) = quote;
+            let (market_bid, market_ask) = calculate_market_value(bid, ask, bid_size, ask_size);
+            assert_eq!(
+                (
+                    market_bid,
+                    market_ask,
+                    market_value_midpoint(market_bid, market_ask)
+                ),
+                expected,
+                "quote {quote:?}"
+            );
+        }
     }
 
     /// A malformed or adversarial frame can decode to a degenerate
@@ -2039,12 +1995,12 @@ mod tests {
         assert_eq!(mb, 0);
 
         // Balanced sizes, ask large (> 2) → `ask - 1`; bid == i32::MAX is not
-        // < market_ask, so the final branch nudges `bid + 1` — saturates.
+        // < ask, so the final branch nudges `bid + 1` — saturates.
         let (mb, ma) = calculate_market_value(i32::MAX, i32::MAX - 1, 10, 10);
         assert_eq!(ma, i32::MAX - 2);
         assert_eq!(mb, i32::MAX);
 
-        // Balanced sizes, bid == i32::MIN < market_ask → the clamp branch:
+        // Balanced sizes, bid == i32::MIN < ask → the clamp branch:
         // `(market_ask - 1).max(0).min(bid + 1)`. The `.max(0)` floors only
         // `market_ask - 1` (99 - 1 = 98); the `.min(bid + 1)` then takes the
         // saturating `bid + 1` (i32::MIN + 1), which is the smaller operand.
