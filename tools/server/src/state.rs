@@ -4,7 +4,7 @@
 //! session, and shutdown plumbing. All fields are `Send + Sync`
 //! behind `Arc` so axum can cheaply clone state into each handler.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::ws::Utf8Bytes;
@@ -52,53 +52,6 @@ pub enum StrikeFormat {
     Terminal,
     /// A dollar value (a `$570` strike is `570`).
     Dollars,
-}
-
-/// FPSS (streaming) channel health, mirroring the JVM terminal's four
-/// reported states (`/v3/terminal/fpss/status` and the WS STATUS heartbeat).
-///
-/// Stored as an [`AtomicU8`] on [`Inner`], written from the FPSS event
-/// callback and read on every heartbeat and status request. The discriminants
-/// are the stored byte values; only [`AppState::set_fpss_status`] ever writes
-/// them, so a load always round-trips a known variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum FpssStatus {
-    /// Socket ack received (code 4), login not yet confirmed — terminal `UNVERIFIED`.
-    Unverified = 0,
-    /// Authenticated and live — terminal `CONNECTED`.
-    Connected = 1,
-    /// Server dropped the connection — terminal `DISCONNECTED`.
-    Disconnected = 2,
-    /// Server or protocol error — terminal `ERROR`.
-    Error = 3,
-}
-
-impl FpssStatus {
-    const fn as_u8(self) -> u8 {
-        self as u8
-    }
-
-    fn from_u8(value: u8) -> Self {
-        match value {
-            0 => Self::Unverified,
-            1 => Self::Connected,
-            3 => Self::Error,
-            // `2` and any unreachable byte (only our setter writes) map to
-            // the pre-connection default.
-            _ => Self::Disconnected,
-        }
-    }
-
-    /// The one-word terminal status token for this state.
-    fn as_terminal_str(self) -> &'static str {
-        match self {
-            Self::Unverified => "UNVERIFIED",
-            Self::Connected => "CONNECTED",
-            Self::Disconnected => "DISCONNECTED",
-            Self::Error => "ERROR",
-        }
-    }
 }
 
 /// The active WebSocket session, if any.
@@ -156,9 +109,6 @@ struct Inner {
     client: Client,
     /// Whether MDDS is connected (true after successful init).
     mdds_connected: AtomicBool,
-    /// FPSS channel health (set by the FPSS bridge callback from stream
-    /// control events). Holds a [`FpssStatus`] discriminant.
-    fpss_status: AtomicU8,
     /// Shutdown signal.
     shutdown: Notify,
     /// The currently active WebSocket session (see [`WsSessionSlot`]).
@@ -183,7 +133,6 @@ impl AppState {
             inner: Arc::new(Inner {
                 client,
                 mdds_connected: AtomicBool::new(true),
-                fpss_status: AtomicU8::new(FpssStatus::Disconnected.as_u8()),
                 shutdown: Notify::new(),
                 ws_session: WsSessionSlot::default(),
                 ws_client_dropped: AtomicU64::new(0),
@@ -207,7 +156,7 @@ impl AppState {
     /// Always `CONNECTED` once init succeeds: MDDS is a per-request gRPC
     /// channel with no persistent connection to lose, and the server only
     /// runs if MDDS auth succeeded at startup. There is no live event that
-    /// would flip it, so it stays a bool (unlike the four-state FPSS status).
+    /// would flip it.
     pub fn mdds_status(&self) -> &'static str {
         if self.inner.mdds_connected.load(Ordering::Acquire) {
             "CONNECTED"
@@ -216,24 +165,16 @@ impl AppState {
         }
     }
 
-    /// FPSS connection status string matching the JVM terminal: one of
-    /// `CONNECTED` / `UNVERIFIED` / `DISCONNECTED` / `ERROR`.
+    /// The streaming connection's status, as the terminal reports it on the
+    /// STATUS heartbeat and `/v3/terminal/fpss/status`. The terminal counts the
+    /// connection as up only once the login is verified, so there is no
+    /// `UNVERIFIED`, and no `ERROR` for a connection that is up.
     pub fn fpss_status(&self) -> &'static str {
-        self.fpss_status_kind().as_terminal_str()
-    }
-
-    /// The current FPSS status as the typed enum (the `&str` terminal token
-    /// form is [`AppState::fpss_status`]).
-    pub fn fpss_status_kind(&self) -> FpssStatus {
-        FpssStatus::from_u8(self.inner.fpss_status.load(Ordering::Acquire))
-    }
-
-    /// Set the FPSS channel health, driven by the stream control events in
-    /// the FPSS bridge callback.
-    pub fn set_fpss_status(&self, status: FpssStatus) {
-        self.inner
-            .fpss_status
-            .store(status.as_u8(), Ordering::Release);
+        if self.client().stream().is_authenticated() {
+            "CONNECTED"
+        } else {
+            "DISCONNECTED"
+        }
     }
 
     /// Queue an event's JSON, written by `write` only when a WebSocket client
@@ -311,23 +252,7 @@ impl AsRef<MarketDataClient> for AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{FpssStatus, WS_CLIENT_CAPACITY, WsSessionSlot, ws_client_capacity_from};
-
-    /// Every `FpssStatus` maps to its exact terminal token and round-trips
-    /// through its stored `u8` discriminant — the four states the WS
-    /// heartbeat and `/v3/terminal/fpss/status` report.
-    #[test]
-    fn fpss_status_tokens_and_roundtrip() {
-        for (status, token) in [
-            (FpssStatus::Unverified, "UNVERIFIED"),
-            (FpssStatus::Connected, "CONNECTED"),
-            (FpssStatus::Disconnected, "DISCONNECTED"),
-            (FpssStatus::Error, "ERROR"),
-        ] {
-            assert_eq!(status.as_terminal_str(), token);
-            assert_eq!(FpssStatus::from_u8(status.as_u8()), status);
-        }
-    }
+    use super::{WS_CLIENT_CAPACITY, WsSessionSlot, ws_client_capacity_from};
 
     /// Unset env falls back to the compiled-in default capacity.
     #[test]

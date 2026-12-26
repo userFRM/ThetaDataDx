@@ -119,7 +119,7 @@ use crate::config::{
     StreamingConfig, WaitMode,
 };
 use crate::error::Error;
-use crate::tdbe::types::enums::{RemoveReason, SecType, StreamMsgType};
+use crate::tdbe::types::enums::{RemoveReason, SecType, StreamMsgType, StreamResponseType};
 
 use self::protocol::{Contract, SubscriptionKind, build_login_payload, build_subscribe_payload};
 
@@ -1000,6 +1000,9 @@ pub struct StreamingClient {
     /// `active_subscriptions()`.
     pub(in crate::fpss) pending_subs:
         Arc<Mutex<std::collections::HashMap<i32, io_loop::PendingSubEntry>>>,
+    /// Set while no connection holds the subscriptions, so that a request
+    /// changes the tracked set and sends nothing (see `IoLoopArgs`).
+    stream_down: Arc<AtomicBool>,
     /// The server address the initial connect landed on. Snapshot;
     /// see `last_connected_addr()` for the live session address.
     server_addr: String,
@@ -1228,36 +1231,58 @@ impl StreamingClient {
         // before any client (and thus any Drop) exists, so there is no
         // shutdown flag to observe yet; pass a never-set one. The
         // reconnect path in the io_loop passes its live shutdown flag.
-        let (stream, server_addr) = connection::connect_to_servers(
-            &borrowed,
-            connect_timeout,
-            step_timeout,
-            step_timeout,
-            keepalive,
-            &AtomicBool::new(false),
-        )?;
-        Self::connect_with_stream(connection::ConnectWithStreamArgs {
-            creds,
-            stream,
-            server_addr,
-            hosts,
-            ring_size,
-            wait_strategy,
-            consumer_cpu,
-            policy,
-            wait_ms,
-            wait_max_ms,
-            wait_rate_limited_ms,
-            wait_server_restart_ms,
-            jitter,
-            replay_burst_size,
-            replay_pace_ms,
-            connect_timeout,
-            read_timeout,
-            io_read_slice: Duration::from_millis(io_read_slice_ms),
-            keepalive,
-            ping_interval: Duration::from_millis(ping_interval_ms),
-        })
+        let mut untried = borrowed.as_slice();
+        let mut refused = None;
+        loop {
+            let dialled = connection::connect_to_servers(
+                untried,
+                connect_timeout,
+                step_timeout,
+                step_timeout,
+                keepalive,
+                &AtomicBool::new(false),
+            );
+            let (stream, server_addr) = match dialled {
+                Ok(dialled) => dialled,
+                // What a host that did answer said tells the caller more.
+                Err(e) => return Err(refused.unwrap_or(e)),
+            };
+            // A host that takes the connection but no login for now, as one
+            // that is restarting, is passed over like one that does not answer.
+            let index = untried
+                .iter()
+                .position(|(host, port)| server_addr == format!("{host}:{port}"));
+            untried = index.map_or(&[], |index| &untried[index + 1..]);
+            let connected = Self::connect_with_stream(connection::ConnectWithStreamArgs {
+                creds,
+                stream,
+                server_addr,
+                hosts,
+                ring_size,
+                wait_strategy,
+                consumer_cpu,
+                policy: policy.clone(),
+                wait_ms,
+                wait_max_ms,
+                wait_rate_limited_ms,
+                wait_server_restart_ms,
+                jitter,
+                replay_burst_size,
+                replay_pace_ms,
+                connect_timeout,
+                read_timeout,
+                io_read_slice: Duration::from_millis(io_read_slice_ms),
+                keepalive,
+                ping_interval: Duration::from_millis(ping_interval_ms),
+            });
+            match connected {
+                Err(e) if !untried.is_empty() && login_can_pass_elsewhere(&e) => {
+                    tracing::warn!(error = %e, "streaming login failed, trying the next server");
+                    refused = Some(e);
+                }
+                connected => return connected,
+            }
+        }
     }
 
     /// Connect using a pre-established stream (for testing with mock sockets).
@@ -1548,6 +1573,8 @@ impl StreamingClient {
         let io_active_subs = Arc::clone(&active_subs);
         let io_active_full_subs = Arc::clone(&active_full_subs);
         let io_pending_subs = Arc::clone(&pending_subs);
+        let stream_down = Arc::new(AtomicBool::new(false));
+        let io_stream_down = Arc::clone(&stream_down);
         let io_dropped = Arc::clone(&dropped);
         let io_next_req_id = Arc::clone(&next_req_id);
         let io_last_event_at_ns = Arc::clone(&last_event_at_ns);
@@ -1586,6 +1613,7 @@ impl StreamingClient {
                     active_subs: io_active_subs,
                     active_full_subs: io_active_full_subs,
                     pending_subs: io_pending_subs,
+                    stream_down: io_stream_down,
                     dropped: io_dropped,
                     connect_timeout,
                     read_timeout,
@@ -1638,6 +1666,7 @@ impl StreamingClient {
             active_subs,
             active_full_subs,
             pending_subs,
+            stream_down,
             server_addr,
             last_event_at_ns,
             connected_addr,
@@ -2280,29 +2309,99 @@ impl StreamingClient {
     ///
     /// Returns an error on network, authentication, or parsing failure.
     pub fn subscribe(&self, sub: protocol::Subscription) -> Result<(), Error> {
-        match sub {
-            protocol::Subscription::Contract { contract, kind } => {
-                self.send_per_contract(kind, &contract, /* unsubscribe */ false)
-            }
-            protocol::Subscription::Full { sec_type, kind } => {
-                self.send_full_stream(kind, sec_type, /* unsubscribe */ false)
-            }
-        }
+        self.send_subscription(sub, /* unsubscribe */ false, None)
     }
 
     /// Polymorphic unsubscribe — wire-level counterpart to
-    /// [`Self::subscribe`].
+    /// [`Self::subscribe`]. While the client reconnects nothing is sent: the
+    /// subscription is forgotten and not restored.
     ///
     /// # Errors
     ///
     /// Returns an error on network, authentication, or parsing failure.
     pub fn unsubscribe(&self, sub: protocol::Subscription) -> Result<(), Error> {
+        self.send_subscription(sub, /* unsubscribe */ true, None)
+    }
+
+    /// Subscribe to `sub` and receive the server's answer to it, the result
+    /// its [`StreamControl::ReqResponse`] carries, once the server gives it.
+    /// The answer goes to the returned channel instead of the stream. A
+    /// subscribe made while the client reconnects is sent once the connection
+    /// is back, and one the server has not answered when the connection drops is answered from the subscribe
+    /// that restores it on the next connection. The channel closes unanswered
+    /// when an unsubscribe removes it before that, and when the client stops or
+    /// gives up reconnecting first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::subscribe`].
+    pub fn subscribe_answered(
+        &self,
+        sub: protocol::Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<StreamResponseType>, Error> {
+        let (answered, answer) = tokio::sync::oneshot::channel();
+        self.send_subscription(sub, /* unsubscribe */ false, Some(answered))?;
+        Ok(answer)
+    }
+
+    /// Unsubscribe from `sub` and receive the server's answer to it once
+    /// the server gives it, as [`Self::subscribe_answered`] receives a
+    /// subscribe's. ThetaData leaves the unsubscribe of one contract unanswered,
+    /// so do not wait for that one: its channel may close only when the
+    /// connection drops or the client stops. It closes at once for one made
+    /// while the client reconnects.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsubscribe`].
+    pub fn unsubscribe_answered(
+        &self,
+        sub: protocol::Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<StreamResponseType>, Error> {
+        let (answered, answer) = tokio::sync::oneshot::channel();
+        self.send_subscription(sub, /* unsubscribe */ true, Some(answered))?;
+        Ok(answer)
+    }
+
+    /// Stop every stock, option and index stream at once, with the message
+    /// ThetaData's terminal sends for its `STOP`. The server confirms with
+    /// [`StreamControl::MarketClose`] and starts afresh: a contract subscribed
+    /// after it brings its current OHLC bar. While the client reconnects
+    /// nothing is sent: the subscriptions are forgotten and not restored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsubscribe`].
+    pub fn unsubscribe_all(&self) -> Result<(), Error> {
+        self.check_not_ended()?;
+        self.send_frame_waiting_for_room(
+            StreamMsgType::Stop,
+            protocol::build_stop_payload(),
+            |send| {
+                io_loop::send_then_untrack_all(
+                    &self.pending_subs,
+                    &self.active_subs,
+                    &self.active_full_subs,
+                    send,
+                )
+            },
+        )
+    }
+
+    /// Send `sub`, or its unsubscribe, telling `answered` the server's
+    /// answer when given.
+    fn send_subscription(
+        &self,
+        sub: protocol::Subscription,
+        unsubscribe: bool,
+        answered: Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
+    ) -> Result<(), Error> {
         match sub {
             protocol::Subscription::Contract { contract, kind } => {
-                self.send_per_contract(kind, &contract, /* unsubscribe */ true)
+                self.send_per_contract(kind, &contract, unsubscribe, answered)
             }
             protocol::Subscription::Full { sec_type, kind } => {
-                self.send_full_stream(kind, sec_type, /* unsubscribe */ true)
+                self.send_full_stream(kind, sec_type, unsubscribe, answered)
             }
         }
     }
@@ -2313,6 +2412,7 @@ impl StreamingClient {
         kind: SubscriptionKind,
         contract: &Contract,
         unsubscribe: bool,
+        answered: Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
     ) -> Result<(), Error> {
         // An unsubscribe for a stream that was never opened is harmless and
         // is left alone; a subscribe to one the feed does not publish is
@@ -2333,9 +2433,9 @@ impl StreamingClient {
             });
         }
         if unsubscribe {
-            self.send_unsub_contract(kind, contract)
+            self.send_unsub_contract(kind, contract, answered)
         } else {
-            self.send_sub_contract(kind, contract)
+            self.send_sub_contract(kind, contract, answered)
         }
     }
 
@@ -2345,6 +2445,7 @@ impl StreamingClient {
         kind: protocol::FullSubscriptionKind,
         sec_type: crate::tdbe::types::enums::SecType,
         unsubscribe: bool,
+        mut answered: Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
     ) -> Result<(), Error> {
         self.check_not_ended()?;
         // Reject a subscribe to a pair with no upstream full-stream broadcast
@@ -2422,6 +2523,8 @@ impl StreamingClient {
                     kind_for_track,
                     &sec_type,
                     &protocol::PendingSub::Full(kind_for_track, sec_type),
+                    req_id,
+                    &mut answered,
                     send,
                 )
             })?;
@@ -2448,7 +2551,8 @@ impl StreamingClient {
                 sec_type,
                 req_id,
                 protocol::PendingSub::Full(kind_for_track, sec_type),
-                send,
+                &mut answered,
+                || send().map(drop),
             )
         })?;
         tracing::debug!(
@@ -2461,7 +2565,12 @@ impl StreamingClient {
     }
 
     /// Per-contract subscribe wire emission.
-    fn send_sub_contract(&self, kind: SubscriptionKind, contract: &Contract) -> Result<(), Error> {
+    fn send_sub_contract(
+        &self,
+        kind: SubscriptionKind,
+        contract: &Contract,
+        mut answered: Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
+    ) -> Result<(), Error> {
         contract.validate()?;
         self.check_not_ended()?;
 
@@ -2490,7 +2599,8 @@ impl StreamingClient {
                 contract.clone(),
                 req_id,
                 protocol::PendingSub::Contract(kind, contract.clone()),
-                send,
+                &mut answered,
+                || send().map(drop),
             )
         })?;
 
@@ -2508,6 +2618,7 @@ impl StreamingClient {
         &self,
         kind: SubscriptionKind,
         contract: &Contract,
+        mut answered: Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
     ) -> Result<(), Error> {
         contract.validate()?;
         self.check_not_ended()?;
@@ -2532,6 +2643,8 @@ impl StreamingClient {
                 kind,
                 contract,
                 &protocol::PendingSub::Contract(kind, contract.clone()),
+                req_id,
+                &mut answered,
                 send,
             )
         })?;
@@ -2960,6 +3073,7 @@ impl StreamingClient {
             active_subs,
             active_full_subs,
             pending_subs,
+            stream_down: Arc::new(AtomicBool::new(false)),
             server_addr: "test://self-join".to_owned(),
             last_event_at_ns: Arc::new(AtomicI64::new(0)),
             connected_addr: Arc::new(Mutex::new("test://self-join".to_owned())),
@@ -3009,6 +3123,7 @@ impl StreamingClient {
             active_subs: Arc::default(),
             active_full_subs: Arc::default(),
             pending_subs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            stream_down: Arc::new(AtomicBool::new(false)),
             server_addr: "test://io-fault".to_owned(),
             last_event_at_ns: Arc::new(AtomicI64::new(0)),
             connected_addr: Arc::new(Mutex::new("test://io-fault".to_owned())),
@@ -3076,6 +3191,7 @@ impl StreamingClient {
             active_subs: Arc::default(),
             active_full_subs: Arc::default(),
             pending_subs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            stream_down: Arc::new(AtomicBool::new(false)),
             server_addr: "test://ring-occupancy".to_owned(),
             last_event_at_ns: Arc::new(AtomicI64::new(0)),
             connected_addr: Arc::new(Mutex::new("test://ring-occupancy".to_owned())),
@@ -3137,23 +3253,27 @@ impl StreamingClient {
     /// one attempt with the subscription lock held and rolls a refused attempt
     /// back before it returns (see `io_loop::track_inflight_subscribe`), so the
     /// wait happens here, between attempts, with no lock held. It ends once
-    /// the I/O thread has made room, when the client is shut down, or
-    /// after [`Self::command_queue_wait`].
+    /// the I/O thread has made room, when the client is shut down, or after
+    /// [`Self::command_queue_wait`]. While the stream is down nothing is
+    /// queued, and `tracked_send` is told so by a send that returns `false`.
     fn send_frame_waiting_for_room(
         &self,
         code: StreamMsgType,
         payload: Vec<u8>,
-        mut tracked_send: impl FnMut(&mut dyn FnMut() -> Result<(), Error>) -> Result<(), Error>,
+        mut tracked_send: impl FnMut(&mut dyn FnMut() -> Result<bool, Error>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let give_up_at = std::time::Instant::now() + self.command_queue_wait;
         loop {
             let mut full = false;
             let result = tracked_send(&mut || {
+                if self.stream_down.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
                 let cmd = IoCommand::WriteFrame {
                     code,
                     payload: payload.clone(),
                 };
-                self.try_send_cmd(cmd).map_err(|e| {
+                self.try_send_cmd(cmd).map(|()| true).map_err(|e| {
                     full = matches!(e, std_mpsc::TrySendError::Full(_));
                     cmd_send_error(&e)
                 })
@@ -3165,6 +3285,21 @@ impl StreamingClient {
             self.check_not_ended()?;
         }
     }
+}
+
+/// Whether a login that failed with `error` can succeed on another host: the
+/// connection broke or the host takes no login for now. A refused account or a
+/// rate limit is the same on every host.
+fn login_can_pass_elsewhere(error: &Error) -> bool {
+    use crate::error::StreamErrorKind::{ConnectionRefused, Timeout};
+    matches!(
+        error,
+        Error::Io(_)
+            | Error::Stream {
+                kind: ConnectionRefused | Timeout,
+                ..
+            }
+    )
 }
 
 /// The typed error for a command the control channel refused.
@@ -3621,6 +3756,63 @@ mod full_stream_guard_tests {
         client.shutdown();
     }
 
+    /// While the client reconnects, a subscribe is taken for the replay to
+    /// send, however many are made, and a caller of its answer waits. The
+    /// caller of an unsubscribe does not: the connection that held its stream
+    /// is gone. Once the client is stopped every one is refused.
+    #[test]
+    fn a_request_made_during_a_reconnect_changes_what_is_replayed() {
+        use std::sync::atomic::Ordering;
+
+        use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
+
+        let client = StreamingClient::for_self_join_test(
+            0,
+            64,
+            HarnessPublishMode::BlockingPublish,
+            None,
+            |_event| {},
+        );
+        let [ibm, msft, aapl] = ["IBM", "MSFT", "AAPL"].map(Contract::stock);
+        client.subscribe(ibm.quote()).expect("connected");
+        client.subscribe(msft.quote()).expect("connected");
+        client.authenticated.store(false, Ordering::Release);
+        client.stream_down.store(true, Ordering::Relaxed);
+
+        client.subscribe(aapl.quote()).unwrap();
+        client.unsubscribe(ibm.quote()).unwrap();
+        let mut removed = client.unsubscribe_answered(msft.quote()).unwrap();
+        assert_eq!(removed.try_recv(), Err(Closed));
+        assert_eq!(
+            client.active_subscriptions(),
+            [(SubscriptionKind::Quote, aapl.clone())]
+        );
+
+        let asked = super::CMD_CHANNEL_CAPACITY + 1;
+        let mut answers: Vec<_> = (0..asked)
+            .map(|_| client.subscribe_answered(aapl.quote()).unwrap())
+            .collect();
+        answers.push(
+            client
+                .subscribe_answered(SecType::Option.full_trades())
+                .unwrap(),
+        );
+        assert_eq!(
+            client.active_subscriptions(),
+            [(SubscriptionKind::Quote, aapl.clone())]
+        );
+        assert_eq!(client.active_full_subscriptions().len(), 1);
+        assert!(
+            answers
+                .iter_mut()
+                .all(|answer| answer.try_recv() == Err(Empty))
+        );
+
+        client.shutdown();
+        client.subscribe_answered(aapl.quote()).unwrap_err();
+        client.unsubscribe(aapl.quote()).unwrap_err();
+    }
+
     /// A repeated per-contract subscribe must track the contract exactly
     /// once. Without de-dup the tracked list grows on every duplicate call
     /// and replays the same subscribe frame multiple times on reconnect.
@@ -4002,6 +4194,7 @@ mod full_stream_guard_tests {
             contract.clone(),
             1,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || Err(stream_send_error()),
         )
         .expect_err("a failing send must surface its error");
@@ -4056,6 +4249,7 @@ mod full_stream_guard_tests {
             contract.clone(),
             2,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || Ok(()),
         )
         .expect("B subscribe reaches the wire");
@@ -4067,6 +4261,7 @@ mod full_stream_guard_tests {
             contract.clone(),
             1,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || Err(stream_send_error()),
         )
         .expect_err("A subscribe send fails");
@@ -4119,6 +4314,7 @@ mod full_stream_guard_tests {
             SecType::Stock,
             2,
             PendingSub::Full(SubscriptionKind::Trade, SecType::Stock),
+            &mut None,
             || Ok(()),
         )
         .expect("B full subscribe reaches the wire");
@@ -4129,6 +4325,7 @@ mod full_stream_guard_tests {
             SecType::Stock,
             1,
             PendingSub::Full(SubscriptionKind::Trade, SecType::Stock),
+            &mut None,
             || Err(stream_send_error()),
         )
         .expect_err("A full subscribe send fails");
@@ -5321,6 +5518,47 @@ mod live_session_tests {
             let last = [StreamMsgType::RemoveTrade as u8, StreamMsgType::Stop as u8];
             assert!(codes.ends_with(&last), "flag alone {flag_alone}: {codes:?}");
         }
+    }
+
+    /// One STOP goes out for every stream held, in its place among the
+    /// subscribes, and only what is subscribed after it is held on.
+    #[test]
+    fn unsubscribe_all_sends_one_stop_and_forgets_what_came_before() {
+        use crate::fpss::protocol::SecTypeExt as _;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let codes = std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut stream = log_in(&listener);
+                let (mut codes, mut header) = (Vec::new(), [0; 2]);
+                while stream.read_exact(&mut header).is_ok() {
+                    stream
+                        .read_exact(&mut vec![0; usize::from(header[0])])
+                        .unwrap();
+                    if header[1] != StreamMsgType::Ping as u8 {
+                        codes.push(header[1]);
+                    }
+                }
+                codes
+            });
+            let client = connect(socket, ReconnectPolicy::Manual);
+            client.subscribe(Contract::stock("AAPL").trade()).unwrap();
+            client.subscribe(SecType::Option.full_trades()).unwrap();
+            client.unsubscribe_all().unwrap();
+            client.subscribe(Contract::stock("MSFT").quote()).unwrap();
+            assert_eq!(
+                client.active_subscriptions(),
+                [(SubscriptionKind::Quote, Contract::stock("MSFT"))]
+            );
+            assert_eq!(client.active_full_subscriptions(), []);
+            drop(client);
+            server.join().unwrap()
+        });
+        let (trade, quote) = (StreamMsgType::Trade as u8, StreamMsgType::Quote as u8);
+        let stop = StreamMsgType::Stop as u8;
+        assert_eq!(codes, [trade, trade, stop, quote, stop]);
     }
 
     #[test]

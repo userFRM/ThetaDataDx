@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
-use futures_util::SinkExt;
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -62,14 +62,16 @@ pub(super) async fn handle_socket(mut socket: WebSocket, state: AppState) {
     tracing::debug!("WebSocket connection closed");
 }
 
-/// Multiplexes three event sources in `tokio::select!`:
+/// Multiplexes the session's sources in `tokio::select!`:
 /// 1. Heartbeat tick (1s) -> send STATUS, and log the events the stream's
 ///    ring dropped since the last
-/// 2. Queued events -> forward to client (zero-copy)
-/// 3. Client messages -> process subscription commands
+/// 2. Answers to requests -> forward to client
+/// 3. Queued events -> forward to client (zero-copy)
+/// 4. Client messages -> process subscription commands
 async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Receiver<Utf8Bytes>) {
     let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
     let mut ring_dropped = state.client().stream().dropped_event_count();
+    let mut answers = subscribe::Answers::new();
     loop {
         tokio::select! {
             _ = heartbeat.tick() => {
@@ -101,10 +103,18 @@ async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Recei
                 }
             }
 
+            Some(answer) = answers.next() => {
+                if let Some(answer) = answer
+                    && socket.send(Message::Text(answer.into())).await.is_err()
+                {
+                    break;
+                }
+            }
+
             // The queue closes when a new client takes the session over, and the
             // close signal then ends this session with its Close frame.
             Some(event) = ws_rx.recv() => {
-                if send_queued(socket, event, ws_rx).await.is_err() {
+                if send_queued(socket, event, ws_rx, &mut answers).await.is_err() {
                     break;
                 }
             }
@@ -113,7 +123,8 @@ async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Recei
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         tracing::debug!(msg = %text, "WebSocket client message");
-                        subscribe::handle_client_message(state, &text, socket).await;
+                        subscribe::handle_client_message(state, &text, socket, &mut answers)
+                            .await;
                     }
                     Some(Ok(Message::Close(_))) => {
                         tracing::debug!("WebSocket client closed the connection");
@@ -138,18 +149,38 @@ async fn serve(socket: &mut WebSocket, state: &AppState, ws_rx: &mut mpsc::Recei
 
 /// Write `first` and the events already queued behind it, then flush once: a
 /// burst costs one write rather than one per event, and a lone event is still
-/// flushed at once.
+/// flushed at once. Ahead of each event go the answers that arrived before
+/// it, since the streaming server answers a request before the events it
+/// starts.
 async fn send_queued(
     socket: &mut WebSocket,
     first: Utf8Bytes,
     queue: &mut mpsc::Receiver<Utf8Bytes>,
+    answers: &mut subscribe::Answers,
 ) -> Result<(), axum::Error> {
+    feed_answers(socket, answers).await?;
     socket.feed(Message::Text(first)).await?;
     for _ in 1..EVENTS_PER_FLUSH {
         let Ok(event) = queue.try_recv() else { break };
+        feed_answers(socket, answers).await?;
         socket.feed(Message::Text(event)).await?;
     }
     socket.flush().await
+}
+
+/// Write the answers that have arrived to the client's requests.
+async fn feed_answers(
+    socket: &mut WebSocket,
+    answers: &mut subscribe::Answers,
+) -> Result<(), axum::Error> {
+    // Unconstrained: the runtime's task budget would otherwise report an
+    // answer that has arrived as pending, and it would follow the event.
+    while let Some(Some(answer)) = tokio::task::unconstrained(answers.next()).now_or_never() {
+        if let Some(answer) = answer {
+            socket.feed(Message::Text(answer.into())).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Serialize a response envelope and send it to the client.
@@ -178,7 +209,8 @@ mod tests {
     use super::*;
 
     /// Queued events reach the client in their order and without waiting for
-    /// a later one, when they fill more than one flush.
+    /// a later one, when they fill more than one flush, and behind an answer
+    /// that has arrived.
     #[tokio::test]
     async fn queued_events_arrive_in_order_and_at_once() {
         let events = 0..EVENTS_PER_FLUSH + 3;
@@ -191,9 +223,13 @@ mod tests {
                     for event in queued {
                         tx.try_send(event.to_string().into()).unwrap();
                     }
+                    let mut answers = subscribe::Answers::new();
+                    answers.push(std::future::ready(Some("a".to_string())).boxed());
                     // `tx` is still open, so this waits after the last event.
                     while let Some(first) = rx.recv().await {
-                        send_queued(&mut socket, first, &mut rx).await.unwrap();
+                        send_queued(&mut socket, first, &mut rx, &mut answers)
+                            .await
+                            .unwrap();
                     }
                 })
             }),
@@ -211,7 +247,7 @@ mod tests {
             .await
             .unwrap();
         // One unmasked text frame per event: the type, the length, the text.
-        let mut frames = Vec::new();
+        let mut frames = vec![0x81, 1, b'a'];
         for event in events {
             let text = event.to_string();
             frames.extend([0x81, text.len() as u8]);

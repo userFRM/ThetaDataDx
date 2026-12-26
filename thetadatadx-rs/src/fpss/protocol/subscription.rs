@@ -115,7 +115,7 @@ impl SubscriptionKind {
 /// when the response lands to remove a rejected entry from the tracked set.
 /// Without this correlation a rejected subscription would be re-replayed on
 /// every reconnect and over-reported by `active_subscriptions()`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PendingSub {
     /// A per-contract subscribe keyed by `(kind, contract)`.
     Contract(SubscriptionKind, Contract),
