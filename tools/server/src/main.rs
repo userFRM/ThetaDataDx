@@ -36,6 +36,7 @@ use std::io::{IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 
+use axum::serve::ListenerExt as _;
 use clap::Parser;
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroizing;
@@ -355,9 +356,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         DirectConfig::from_file(config_path)?
     } else {
         let mut config = DirectConfig::production();
-        // A long-running process beside the user's other programs: back off
-        // when the stream is idle rather than hold a core.
-        config.streaming.wait_mode = WaitMode::Backoff;
+        // A long-running process beside the user's other programs: sleep
+        // briefly whenever no event is waiting rather than spin. A busy stream
+        // never pauses for the 2 ms `Backoff` needs before it rests, so it
+        // would hold a core.
+        config.streaming.wait_mode = WaitMode::Park;
+        config.streaming.park_interval_us = 200;
         if args.market_data_region == "stage" {
             config = config.with_market_data_environment(MarketDataEnvironment::Stage);
         }
@@ -414,15 +418,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%http_addr, "HTTP REST server starting");
     tracing::info!(%ws_addr, "WebSocket server starting");
 
+    // Without this, the last small write of a response waits for the client to
+    // acknowledge the one before it, which a client may put off for 40 ms.
+    let no_delay = |stream: &mut tokio::net::TcpStream| {
+        let _ = stream.set_nodelay(true);
+    };
+
     let shutdown_state = state.clone();
     let http_server = axum::serve(
-        tokio::net::TcpListener::bind(http_addr).await?,
+        tokio::net::TcpListener::bind(http_addr)
+            .await?
+            .tap_io(no_delay),
         http_app.into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal(shutdown_state.clone()));
 
     let ws_server = axum::serve(
-        tokio::net::TcpListener::bind(ws_addr).await?,
+        tokio::net::TcpListener::bind(ws_addr)
+            .await?
+            .tap_io(no_delay),
         ws_app.into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal(shutdown_state));
