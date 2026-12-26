@@ -117,12 +117,13 @@ pub struct StreamingConfig {
     /// Drives the per-connection initial socket read timeout, the framing
     /// layer's mid-frame stall budget, and the I/O loop's overall
     /// "no frames received" deadline that triggers
-    /// [`crate::RemoveReason::TimedOut`]. Default `10_000`, matching the
+    /// [`crate::RemoveReason::TimedOut`]. Default `30_000`, matching the
     /// terminal's streaming socket read timeout. Right after a
     /// full-market subscribe the server can fall fully silent (no
-    /// frames, no pings) for a few seconds while it sets the
-    /// subscription up; a 10 s deadline rides through that gap where a
-    /// shorter one trips inside it and forces an unnecessary reconnect.
+    /// frames, no pings) while it sets the subscription up; a deadline
+    /// that trips inside that gap forces an unnecessary reconnect.
+    /// A TLS handshake, a login and a socket write each get at most 10 s
+    /// of it.
     /// The ~100 ms cadence is the client's ping to the server, not an
     /// inbound heartbeat; inbound frames and pings arrive roughly every
     /// ~250 ms on an active session. Validated to the range
@@ -143,8 +144,9 @@ pub struct StreamingConfig {
     /// Streaming heartbeat ping interval in milliseconds.
     ///
     /// This is the client's outbound ping cadence to the server, and the
-    /// server may disconnect if it falls silent. Default `100`, matching
-    /// the terminal's pinger (a fixed 100 ms period after a 2 s warm-up).
+    /// server may disconnect if it falls silent. Default `100`, after
+    /// a 2 s warm-up. The server answers each ping, so an idle session
+    /// still shows within a few hundred milliseconds that it is alive.
     /// Reverse-direction liveness is the inbound frame stream, which
     /// [`Self::timeout_ms`] guards. Validated to the range
     /// `[100, 300_000]` ms — sub-100 ms values are rejected so a
@@ -268,7 +270,7 @@ impl StreamingConfig {
                 ("nj-b.thetadata.us".to_string(), 20000),
                 ("nj-b.thetadata.us".to_string(), 20001),
             ],
-            timeout_ms: 10_000,
+            timeout_ms: 30_000,
             ring_size: 524_288,
             ping_interval_ms: 100,
             connect_timeout_ms: 2_000,
@@ -321,7 +323,7 @@ mod tests {
     #[test]
     fn production_defaults_resilience_shape() {
         let cfg = StreamingConfig::production_defaults();
-        assert_eq!(cfg.timeout_ms, 10_000);
+        assert_eq!(cfg.timeout_ms, 30_000);
         assert_eq!(cfg.ping_interval_ms, 100);
         assert_eq!(cfg.io_read_slice_ms, 25);
         assert_eq!(cfg.keepalive_idle_secs, 5);

@@ -96,4 +96,11 @@ pub const TOO_MANY_REQUESTS_DELAY_MS: u64 = 130_000;
 pub const CONNECT_TIMEOUT_MS: u64 = 2_000;
 
 /// Socket read timeout in milliseconds.
-pub const READ_TIMEOUT_MS: u64 = 10_000;
+pub const READ_TIMEOUT_MS: u64 = 30_000;
+
+/// The most a TLS handshake, a login or a socket write may take: the read
+/// timeout, up to 10 seconds. Closing a client waits for the one under way, and
+/// that wait has a limit of its own.
+pub(crate) fn step_timeout(read_timeout: std::time::Duration) -> std::time::Duration {
+    read_timeout.min(std::time::Duration::from_secs(10))
+}

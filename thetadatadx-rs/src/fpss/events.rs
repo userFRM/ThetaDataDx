@@ -28,30 +28,14 @@ use super::protocol::Contract;
 /// refcount bump. Each event carries the fully resolved [`Contract`] alongside
 /// the payload.
 ///
-/// # Unresolved-contract sentinel
-///
-/// When a data frame arrives before the matching `ContractAssigned`
-/// frame, the `contract` field holds an unresolved-contract sentinel.
-/// Detect it via
-/// `contract.sec_type == crate::tdbe::types::enums::SecType::Unknown` — the
-/// canonical, type-safe check.
-///
-/// The sentinel's `symbol` carries the wire-internal contract id under
-/// the `__pending:` prefix (e.g. `"__pending:42"`). Production
-/// callbacks should NOT parse this prefix — it is a diagnostic payload.
-/// SDK consumers identify contracts by
-/// `(symbol, expiration, right, strike)` per the removal of
-/// wire ids from public data events.
+/// A tick whose contract the server has not named is not delivered, as in the
+/// terminal.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum StreamData {
     /// Decoded quote tick (code 21).
     Quote {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the server has not yet sent the matching
-        /// `ContractAssigned` frame.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time when the quote was recorded.
         ms_of_day: i32,
@@ -78,11 +62,7 @@ pub enum StreamData {
     },
     /// Decoded trade tick (code 22).
     Trade {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the matching `ContractAssigned` frame has not yet
-        /// arrived.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time when the trade printed.
         ms_of_day: i32,
@@ -103,11 +83,7 @@ pub enum StreamData {
     },
     /// Decoded open interest tick (code 23).
     OpenInterest {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the matching `ContractAssigned` frame has not yet
-        /// arrived.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time when the open interest was recorded.
         ms_of_day: i32,
@@ -129,11 +105,7 @@ pub enum StreamData {
     ///
     /// `volume` and `count` are `i64` to avoid overflow on high-volume symbols.
     Ohlcvc {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the matching `ContractAssigned` frame has not yet
-        /// arrived.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time of the last trade added to
         /// the bar. A contract's first bar has the vendor's own stamp.
@@ -164,11 +136,7 @@ pub enum StreamData {
     /// `market_price`, matching the JVM terminal's per-contract market
     /// value stream. The feed is per-contract (no full-stream variant).
     MarketValue {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the matching `ContractAssigned` frame has not yet
-        /// arrived.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time when the market value was computed.
         ms_of_day: i32,
@@ -191,11 +159,7 @@ pub enum StreamData {
     /// random 1 to 5 cents up or down, as the vendor serves it. The exact
     /// level is the index price subscription.
     IndexMarketValue {
-        /// Full parsed contract for this tick. Holds the unresolved-
-        /// contract sentinel (`sec_type == SecType::Unknown`; the
-        /// `symbol` carries `__pending:<id>` for diagnostic surfacing)
-        /// when the matching `ContractAssigned` frame has not yet
-        /// arrived.
+        /// Full parsed contract for this tick.
         contract: Arc<Contract>,
         /// Milliseconds since midnight Eastern Time.
         ms_of_day: i32,
@@ -485,7 +449,7 @@ pub enum StreamControl {
     /// Server stream restart (code 31, `StreamMsgType::Restart`).
     ///
     /// The server restarts the stream without dropping the TCP
-    /// connection. Delta decode state should be cleared on receipt.
+    /// connection. The contracts and their prices go on as they were.
     Restart,
 }
 

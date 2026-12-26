@@ -52,7 +52,7 @@ tracing-appender = "0.2.4"
 # Wall-clock timestamp for the `--log-format legacy` bracketed line shape.
 # Already in-tree as a transitive dependency of tracing-appender; declared
 # directly because the legacy event formatter calls it.
-time = "0.3"
+time = { version = "0.3", features = ["macros", "parsing"] }
 # `serde_urlencoded` parses the raw query string inside the custom
 # `BoundedQuery` extractor. It's already in-tree as an axum transitive
 # dep; the direct dependency here keeps the extractor self-contained

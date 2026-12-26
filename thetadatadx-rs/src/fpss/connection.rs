@@ -9,7 +9,7 @@
 //!   detection) so a peer that vanishes without a FIN/RST is detected
 //!   by the transport long before the platform default of 2+ hours
 //! - Connect timeout: 2 seconds (configurable)
-//! - Read timeout: configurable (default 10 seconds)
+//! - Read timeout: configurable (default 30 seconds)
 //! - Host order: the declared order (see [`order_hosts`]) — the terminal
 //!   cycles its host list left to right, and the SDK matches that. On a
 //!   reconnect the SDK additionally promotes the last-known-good host to

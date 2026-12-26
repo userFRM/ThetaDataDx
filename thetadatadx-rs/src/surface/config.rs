@@ -185,11 +185,11 @@ macro_rules! __config {
             }
             set thetadatadx_config_set_streaming_timeout_ms(v: u64) [streaming.timeout_ms] {
                 param: ms,
-                default: 10_000,
+                default: 30_000,
                 doc: ["Set the streaming read timeout (ms): the no-frames deadline after which the streaming session is declared dead and reconnects. Validated to `[100, 60_000]` at connect."],
             }
             get thetadatadx_config_get_streaming_timeout_ms(out: u64) [streaming.timeout_ms] {
-                default: 10_000,
+                default: 30_000,
                 doc: ["Current `streaming.timeout_ms` value."],
             }
             set thetadatadx_config_set_streaming_connect_timeout_ms(v: u64) [streaming.connect_timeout_ms] {
@@ -397,11 +397,11 @@ macro_rules! __config {
                 doc: [
                     "Set the number of concurrent in-flight market-data requests: the size of the gRPC channel pool and of the request semaphore that admits requests onto it, resolved at connect time.",
                     "",
-                    "Unset, the default, the pool is sized to the account's subscription tier from the auth response (Free 1 / Value 2 / Standard 4 / Pro 8). Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side, so an account boosted above its base tier sets the boosted value and runs that wide. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.",
+                    "Unset, the default, the pool is sized to the account's allowance from the auth response: its subscription tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus any additional requests it carries. Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.",
                 ],
             }
             get thetadatadx_config_get_max_concurrent_requests(out_n: Option<u32>) [market_data.max_concurrent_requests] {
-                doc: ["Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's subscription tier at connect time."],
+                doc: ["Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's allowance at connect time."],
             }
             get thetadatadx_config_get_retry_initial_delay_ms(out_ms: u64) [retry.initial_delay in ms] {
                 default: 250,

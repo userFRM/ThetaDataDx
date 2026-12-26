@@ -2089,7 +2089,7 @@ mod tests {
         let validated = config.validate().expect("production defaults validate");
         assert_eq!(validated.market_data.stream_window_size_kb, 8_192);
         assert_eq!(validated.market_data.connection_window_size_kb, 16_384);
-        assert_eq!(validated.streaming.timeout_ms, 10_000);
+        assert_eq!(validated.streaming.timeout_ms, 30_000);
         assert_eq!(validated.streaming.ping_interval_ms, 100);
         assert_eq!(validated.streaming.connect_timeout_ms, 2_000);
         assert_eq!(validated.streaming.io_read_slice_ms, 25);

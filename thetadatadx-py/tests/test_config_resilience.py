@@ -96,7 +96,7 @@ def test_reconnect_callback_registration_switches_policy():
 def test_streaming_transport_defaults_and_round_trip():
     mod = _import_module()
     cfg = mod.Config.production()
-    assert cfg.streaming_timeout_ms == 10_000
+    assert cfg.streaming_timeout_ms == 30_000
     assert cfg.streaming_connect_timeout_ms == 2_000
     assert cfg.streaming_ping_interval_ms == 100
     assert cfg.streaming_ring_size == 524_288

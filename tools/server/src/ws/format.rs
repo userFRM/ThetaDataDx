@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use sonic_rs::format::{CompactFormatter, Formatter};
+use thetadatadx::StreamResponseType;
 use thetadatadx::fpss::protocol::Contract;
 use thetadatadx::fpss::{StreamControl, StreamData, StreamEvent};
-use thetadatadx::{SecType, StreamResponseType};
 
 use crate::state::StrikeFormat;
 
@@ -165,7 +165,7 @@ pub(super) fn fpss_event_to_ws_json(
                 ask_condition,
                 date,
                 ..
-            } => tick_json(&TickMessage {
+            } => try_serialize(&TickMessage {
                 kind: "QUOTE",
                 key: "quote",
                 contract,
@@ -193,7 +193,7 @@ pub(super) fn fpss_event_to_ws_json(
                 price,
                 date,
                 ..
-            } => tick_json(&TickMessage {
+            } => try_serialize(&TickMessage {
                 kind: "TRADE",
                 key: "trade",
                 contract,
@@ -219,7 +219,7 @@ pub(super) fn fpss_event_to_ws_json(
                 count,
                 date,
                 ..
-            } => tick_json(&TickMessage {
+            } => try_serialize(&TickMessage {
                 kind: "OHLC",
                 key: "ohlc",
                 contract,
@@ -243,7 +243,7 @@ pub(super) fn fpss_event_to_ws_json(
                 market_price,
                 date,
                 ..
-            } => tick_json(&TickMessage {
+            } => try_serialize(&TickMessage {
                 kind: "MARKET_VALUE",
                 key: "market_value",
                 contract,
@@ -265,7 +265,7 @@ pub(super) fn fpss_event_to_ws_json(
                 market_price,
                 date,
                 ..
-            } => tick_json(&TickMessage {
+            } => try_serialize(&TickMessage {
                 kind: "MARKET_VALUE",
                 key: "market_value",
                 contract,
@@ -360,16 +360,6 @@ impl<B: Serialize> Serialize for TickMessage<'_, B> {
         map.serialize_entry(self.key, &self.body)?;
         map.end()
     }
-}
-
-/// Serialize a tick, or return `None` for one whose
-/// contract is unknown: a tick ahead of its contract's assignment, or behind
-/// the `STOP` or `START` that cleared it. The terminal sends nothing for it.
-fn tick_json(message: &TickMessage<'_, impl Serialize>) -> Option<String> {
-    if message.contract.sec_type == SecType::Unknown {
-        return None;
-    }
-    try_serialize(message)
 }
 
 /// A contract as the terminal writes it: the security
@@ -614,8 +604,6 @@ mod tests {
                 }),
                 None,
             ),
-            // A tick whose contract was never assigned, or was cleared by a STOP.
-            (quote(Contract::pending(42)), None),
         ];
         for (event, message) in cases {
             assert_eq!(

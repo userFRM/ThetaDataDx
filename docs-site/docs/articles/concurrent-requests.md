@@ -14,20 +14,20 @@ Your requests are not rate-limited, but the number of **concurrent** market-data
 | Standard | 4 |
 | Pro | 8 |
 
-The SDK sizes its request pool to that allowance automatically: at connect time it reads your tier from the auth response and defaults the pool to the matching width, so a Pro account runs 8 concurrent requests and a Value account runs 2 with nothing configured.
+The SDK sizes its request pool to that allowance automatically: at connect time it reads your tier, and any additional requests your account carries, from the auth response and defaults the pool to the matching width. A Pro account runs 8 concurrent requests with nothing configured, and a Pro account with 5 additional requests runs 13.
 
-Accounts can also carry a **boosted** allowance above their base tier (for example 32 concurrent on a boosted Pro account). The SDK does not cap concurrency on its own. The server enforces the real allowance, so set `max_concurrent_requests` to the boosted number and the pool actually runs that wide:
+The SDK does not cap concurrency on its own; the server enforces the real allowance. Set `max_concurrent_requests` to choose the width yourself:
 
 ```python
 from thetadatadx import Client, Credentials, Config
 
 cfg = Config.production()
-cfg.max_concurrent_requests = 32   # boosted allowance; leave unset to match your tier
+cfg.max_concurrent_requests = 32   # leave unset to match your account
 
 client = Client(Credentials.from_file("creds.txt"), cfg)
 ```
 
-The same knob is `config.market_data.max_concurrent_requests` in Rust, `cfg.setMaxConcurrentRequests(32)` in TypeScript, and `cfg.set_max_concurrent_requests(32)` in C++. An explicit value always wins over the tier default, in either direction. You can also set it below your allowance to reserve concurrency for another process. Requests past your account's real allowance are rejected by the server and retried with backoff before surfacing an error.
+The same knob is `config.market_data.max_concurrent_requests` in Rust, `cfg.setMaxConcurrentRequests(32)` in TypeScript, and `cfg.set_max_concurrent_requests(32)` in C++. An explicit value always wins over the default, in either direction. You can set it below your allowance to reserve concurrency for another process. Requests past your account's real allowance are rejected by the server and retried with backoff before surfacing an error.
 
 ## Fire your whole batch
 

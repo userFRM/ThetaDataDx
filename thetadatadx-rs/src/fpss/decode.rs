@@ -19,6 +19,7 @@ use rustc_hash::FxHashMap;
 use super::bar::Bar;
 use super::delta::{
     Baseline, DeltaState, OHLCVC_FIELDS, OI_FIELDS, QUOTE_FIELDS, TRADE_FIELDS, TickFields,
+    in_stop_suppression_window,
 };
 use super::events::{DisconnectCause, FpssEventInternal, StreamControl, StreamData};
 use super::framing;
@@ -214,36 +215,12 @@ fn warn_invalid_price_type(kind: &'static str, contract_id: i32, price_type: i32
     }
 }
 
-/// Prefix on the [`Contract::symbol`] of an unresolved-contract sentinel
-/// returned for a tick that arrived before the matching
-/// `ContractAssigned` frame. The numeric wire id of the unresolved
-/// contract follows the prefix verbatim (e.g. `"__pending:42"`).
-///
-/// Production callbacks should detect the sentinel via
-/// `contract.sec_type == SecType::Unknown` — the prefix is a diagnostic
-/// payload, not a stable identifier.
-pub const UNRESOLVED_CONTRACT_SYMBOL_PREFIX: &str = "__pending:";
-
-/// Build the unresolved-contract sentinel for a given wire id. The
-/// `symbol` is `__pending:<id>` (decimal); `sec_type` is
-/// [`SecType::Unknown`] so downstream code can detect the sentinel via
-/// the type-safe enum check rather than a string prefix match.
-fn unresolved_sentinel(contract_id: i32) -> Arc<Contract> {
-    Arc::new(Contract {
-        symbol: Arc::from(format!("{UNRESOLVED_CONTRACT_SYMBOL_PREFIX}{contract_id}").as_str()),
-        sec_type: crate::tdbe::types::enums::SecType::Unknown,
-        expiration: None,
-        is_call: None,
-        strike_thousandths: None,
-    })
-}
-
 /// Decode a frame into zero or one `StreamEvent`, and hand `bar_ahead` the
 /// contract's current OHLC bar when the frame is a trade that changed it.
 ///
 /// Returns `Some(event)` for a frame that decodes to a typed event, `None`
-/// for a frame that emits nothing (a DATE marker, a skipped binary Error frame
-/// or a contract's second OHLC bar). The bar goes ahead of the trade, so
+/// for a frame that emits nothing (a DATE marker, a tick for a contract that is
+/// not known, a skipped binary Error frame or a contract's second OHLC bar). The bar goes ahead of the trade, so
 /// `bar_ahead` is called before the trade is returned. Emitting straight into
 /// the ring keeps the hot path free of any per-frame `Vec<StreamEvent>`
 /// allocation.
@@ -273,25 +250,15 @@ pub fn decode_frame(
     delta_state: &mut DeltaState,
     bar_ahead: impl FnOnce(FpssEventInternal),
 ) -> Option<FpssEventInternal> {
-    // Resolve contract_id via the thread-local cache, one lookup per tick.
-    // Hit: Arc::clone (zero-alloc refcount bump). Miss: per-tick
-    // unresolved-sentinel (`__pending:<id>`); downstream consumers detect via
-    // `sec_type == SecType::Unknown`. Misses are bounded by the brief window
-    // between first tick and the matching `ContractAssigned`.
-    //
-    // A miss outside the post-STOP suppression window warns, rate-limited at
-    // every 1024th hit (matches the slow-callback / clock-skew warn cadence).
-    // MISS_COUNT is process-global so the "1 of every 1024" rate aggregates
-    // across every StreamingClient in the same process.
-    let resolve_contract = |contract_id: i32,
-                            kind: &str,
-                            delta_state: &DeltaState,
-                            cache: &FxHashMap<i32, Arc<Contract>>|
-     -> Arc<Contract> {
-        if let Some(contract) = cache.get(&contract_id) {
-            return Arc::clone(contract);
-        }
-        if !delta_state.is_in_stop_suppression_window() {
+    // One lookup per tick. A tick whose contract is not known is dropped before
+    // it can change a stored row, as in the terminal: the vendor sends such
+    // ticks late, after a session's contracts were cleared, and the id may next
+    // name another contract. Outside the window after a STOP that warns, once
+    // every 1024 across the process's streaming clients.
+    let last_stop = delta_state.last_stop;
+    let known = |contract_id: i32, kind: &str| {
+        let contract = local_contracts.get(&contract_id).map(Arc::clone);
+        if contract.is_none() && !in_stop_suppression_window(last_stop) {
             static MISS_COUNT: AtomicU64 = AtomicU64::new(0);
             let prev = MISS_COUNT.fetch_add(1, Ordering::Relaxed);
             if prev.is_multiple_of(1024) {
@@ -299,11 +266,11 @@ pub fn decode_frame(
                     contract_id,
                     kind,
                     miss_count = prev + 1,
-                    "no contract for ID (1 of every 1024 emitted across all streaming clients in this process)"
+                    "no contract for ID, tick dropped (1 of every 1024 across all streaming clients in this process)"
                 );
             }
         }
-        unresolved_sentinel(contract_id)
+        contract
     };
 
     // Stack-allocated tick buffer reused across every FIT-decoded arm. The
@@ -365,16 +332,10 @@ pub fn decode_frame(
 
         StreamMsgType::Quote => {
             let msg_code = code as u8;
-            match delta_state.decode_tick(
-                Baseline::Quote,
-                msg_code,
-                payload,
-                QUOTE_FIELDS,
-                &mut buf,
-            ) {
-                Some(contract_id) => {
-                    let contract =
-                        resolve_contract(contract_id, "quote", delta_state, local_contracts);
+            match delta_state.decode_tick(msg_code, payload, &mut buf, |id, _| {
+                Some((known(id, "quote")?, Baseline::Quote, QUOTE_FIELDS))
+            }) {
+                Some((contract_id, contract, _)) => {
                     let pt = buf[9];
                     let (Some(bid_f64), Some(ask_f64)) =
                         (strict_fpss_price(buf[3], pt), strict_fpss_price(buf[7], pt))
@@ -400,9 +361,7 @@ pub fn decode_frame(
                         received_at_ns,
                     }))
                 }
-                // DATE markers return None from decode_tick -- this is normal
-                // protocol flow (session date boundary), not corruption.
-                None if delta_state.last_was_date => None,
+                None if delta_state.last_skipped => None,
                 None => {
                     // Truncated / corrupt FIT payload. Account for it on
                     // the public counter so operators see decode pressure
@@ -415,17 +374,10 @@ pub fn decode_frame(
 
         StreamMsgType::Trade => {
             let msg_code = code as u8;
-            match delta_state.decode_tick(
-                Baseline::Trade,
-                msg_code,
-                payload,
-                TRADE_FIELDS,
-                &mut buf,
-            ) {
-                Some(contract_id) => {
-                    let contract =
-                        resolve_contract(contract_id, "trade", delta_state, local_contracts);
-
+            match delta_state.decode_tick(msg_code, payload, &mut buf, |id, _| {
+                Some((known(id, "trade")?, Baseline::Trade, TRADE_FIELDS))
+            }) {
+                Some((contract_id, contract, _)) => {
                     // `decode_tick` rejects any row whose width is not exactly
                     // TRADE_FIELDS (the only stream-trade layout; the 16-field
                     // "extended" trade is an MDDS gRPC shape on a different
@@ -459,8 +411,7 @@ pub fn decode_frame(
                         received_at_ns,
                     }))
                 }
-                // DATE markers return None from decode_tick -- normal protocol flow.
-                None if delta_state.last_was_date => None,
+                None if delta_state.last_skipped => None,
                 None => {
                     FPSS_TRADE_DECODE_FAILURES.increment(1);
                     Some(FpssEventInternal::Unparseable)
@@ -470,20 +421,14 @@ pub fn decode_frame(
 
         StreamMsgType::OpenInterest => {
             let msg_code = code as u8;
-            match delta_state.decode_tick(
-                Baseline::OpenInterest,
-                msg_code,
-                payload,
-                OI_FIELDS,
-                &mut buf,
-            ) {
-                Some(contract_id) => {
-                    let contract = resolve_contract(
-                        contract_id,
-                        "open_interest",
-                        delta_state,
-                        local_contracts,
-                    );
+            match delta_state.decode_tick(msg_code, payload, &mut buf, |id, _| {
+                Some((
+                    known(id, "open_interest")?,
+                    Baseline::OpenInterest,
+                    OI_FIELDS,
+                ))
+            }) {
+                Some((_, contract, _)) => {
                     FPSS_OI_EVENTS.increment(1);
                     Some(FpssEventInternal::Data(StreamData::OpenInterest {
                         contract,
@@ -493,7 +438,7 @@ pub fn decode_frame(
                         received_at_ns,
                     }))
                 }
-                None if delta_state.last_was_date => None,
+                None if delta_state.last_skipped => None,
                 None => {
                     FPSS_OI_DECODE_FAILURES.increment(1);
                     Some(FpssEventInternal::Unparseable)
@@ -503,16 +448,10 @@ pub fn decode_frame(
 
         StreamMsgType::Ohlcvc => {
             let msg_code = code as u8;
-            match delta_state.decode_tick(
-                Baseline::Ohlcvc,
-                msg_code,
-                payload,
-                OHLCVC_FIELDS,
-                &mut buf,
-            ) {
-                Some(contract_id) => {
-                    let contract =
-                        resolve_contract(contract_id, "ohlcvc", delta_state, local_contracts);
+            match delta_state.decode_tick(msg_code, payload, &mut buf, |id, _| {
+                Some((known(id, "ohlcvc")?, Baseline::Ohlcvc, OHLCVC_FIELDS))
+            }) {
+                Some((contract_id, contract, _)) => {
                     if delta_state.bars.contains_key(&contract_id) {
                         // The terminal keeps its own, which holds every trade since.
                         tracing::warn!(%contract, "a contract that has an OHLC bar got another; ignored");
@@ -526,12 +465,10 @@ pub fn decode_frame(
                     };
                     FPSS_OHLCVC_EVENTS.increment(1);
                     let event = bar.event(contract, received_at_ns);
-                    if local_contracts.contains_key(&contract_id) {
-                        delta_state.bars.insert(contract_id, bar);
-                    }
+                    delta_state.bars.insert(contract_id, bar);
                     Some(event)
                 }
-                None if delta_state.last_was_date => None,
+                None if delta_state.last_skipped => None,
                 None => {
                     FPSS_OHLCVC_DECODE_FAILURES.increment(1);
                     Some(FpssEventInternal::Unparseable)
@@ -554,27 +491,27 @@ pub fn decode_frame(
             // * For an index it is the 8-field trade layout on the TRADE
             //   baseline, again matching the terminal's routing. An index has
             //   no NBBO, so the vendor publishes a price alone.
-            match delta_state.decode_tick_with(msg_code, payload, &mut buf, |id| {
-                if local_contracts
-                    .get(&id)
-                    .is_some_and(|c| c.sec_type == crate::tdbe::types::enums::SecType::Index)
-                {
-                    (Baseline::Trade, TRADE_FIELDS)
-                } else {
-                    (Baseline::Quote, QUOTE_FIELDS)
+            //
+            // The terminal takes a stock's or an option's row only at the
+            // quote's width or one field short of it. Anything else is another
+            // layout, and adding it to the stored quote would spoil every
+            // later one.
+            match delta_state.decode_tick(msg_code, payload, &mut buf, |id, fields| {
+                let contract = known(id, "market_value")?;
+                if contract.sec_type == crate::tdbe::types::enums::SecType::Index {
+                    return Some((contract, Baseline::Trade, TRADE_FIELDS));
                 }
+                if fields.abs_diff(QUOTE_FIELDS) > 1 {
+                    tracing::debug!(%contract, fields, "market value row is not a quote; ignored");
+                    return None;
+                }
+                Some((contract, Baseline::Quote, QUOTE_FIELDS))
             }) {
-                Some((contract_id, Baseline::Trade)) => {
+                Some((contract_id, contract, Baseline::Trade)) => {
                     // Index: the vendor sends `ms_of_day`, the price and the
                     // date. There is no bid, no ask, and so no midpoint
                     // between them. The market value served is the gateway's
                     // indicative figure, see `gateway_index_market_value`.
-                    let contract = resolve_contract(
-                        contract_id,
-                        "index_market_value",
-                        delta_state,
-                        local_contracts,
-                    );
                     let pt = buf[6];
                     let Some(market_price) = gateway_index_market_value(buf[4], pt)
                         .and_then(|value| strict_fpss_price(value, pt))
@@ -593,9 +530,7 @@ pub fn decode_frame(
                         received_at_ns,
                     }))
                 }
-                Some((contract_id, _)) => {
-                    let contract =
-                        resolve_contract(contract_id, "market_value", delta_state, local_contracts);
+                Some((contract_id, contract, _)) => {
                     let pt = buf[9];
                     // Compute market value on the raw integer bid/ask/sizes,
                     // keeping wire scale, then reassemble to dollars at the
@@ -624,7 +559,7 @@ pub fn decode_frame(
                         received_at_ns,
                     }))
                 }
-                None if delta_state.last_was_date => None,
+                None if delta_state.last_skipped => None,
                 None => {
                     FPSS_MARKET_VALUE_DECODE_FAILURES.increment(1);
                     Some(FpssEventInternal::Unparseable)
@@ -721,7 +656,7 @@ pub fn decode_frame(
         StreamMsgType::Ping => {
             // Code 10: server heartbeat. Observed payload is a single
             // zero byte `[0]`; the client does NOT respond — the client
-            // itself sends its own independent 100ms pings. Preserve the
+            // itself sends its own independent pings. Preserve the
             // raw payload for diagnostics so anomalous heartbeats can be
             // inspected after-the-fact.
             Some(FpssEventInternal::Control(StreamControl::Ping {
@@ -737,34 +672,16 @@ pub fn decode_frame(
             // reconnect produces `Reconnected`, while a transparent
             // server-side reconnect produces `ReconnectedServer`.
             //
-            // A server-side reconnect re-establishes the upstream session
-            // WITHOUT dropping the client's TCP socket, so the io_loop's own
-            // reconnect path (which clears delta state) never runs. The fresh
-            // server backend restarts its FIT delta stream — the first tick
-            // per contract is absolute again — and may re-announce contract
-            // IDs with different shapes. Decoding those fresh absolute rows
-            // against the pre-reconnect baseline accumulates deltas onto stale
-            // values and mangles every subsequent tick until a START/STOP/
-            // Restart clears it. Mirror the START/STOP/Restart arms: clear the
-            // delta decode state AND both contract caches so post-reconnect
-            // ticks decode as fresh baselines.
+            // The contracts and their stored rows stay, as in the terminal:
+            // only START and STOP begin them anew.
             tracing::debug!("FPSS server RECONNECTED frame received");
-            delta_state.clear();
-            local_contracts.clear();
             Some(FpssEventInternal::Control(StreamControl::ReconnectedServer))
         }
 
         StreamMsgType::Restart => {
-            // Code 31: server stream restart. A restart is a reset
-            // signal — contract IDs assigned before the restart may be
-            // reused or re-announced with different shapes afterwards.
-            // Mirror the START (code 30) / STOP (code 32) arms: clear
-            // delta decode state AND both contract caches so subsequent
-            // ticks on unseen IDs get the empty-contract sentinel rather
-            // than a stale (and possibly shape-wrong) Contract.
+            // Code 31: server stream restart. The terminal does nothing with
+            // it, so the contracts and their stored rows stay.
             tracing::info!("FPSS server RESTART frame received");
-            delta_state.clear();
-            local_contracts.clear();
             Some(FpssEventInternal::Control(StreamControl::Restart))
         }
 
@@ -907,7 +824,7 @@ mod tests {
                 ..
             }) => {
                 // Contract resolves via the seeded local_contracts cache
-                // (Arc refcount-clone, no unresolved-sentinel sym leak).
+                // (Arc refcount-clone).
                 assert_eq!(&*contract.symbol, "AAPL");
                 assert_eq!(*ms_of_day, 34200000);
                 assert_eq!(*sequence, 12345);
@@ -1111,172 +1028,20 @@ mod tests {
     }
 
     #[test]
+    fn decode_code_31_restart_emits_typed_variant() {
+        assert!(matches!(
+            decode_ctrl(StreamMsgType::Restart, &[]),
+            FpssEventInternal::Control(StreamControl::Restart)
+        ));
+    }
+
+    #[test]
     fn decode_code_13_reconnected_server_emits_typed_variant() {
         let evt = decode_ctrl(StreamMsgType::Reconnected, &[]);
         match expect_public(&evt) {
             StreamEvent::Control(StreamControl::ReconnectedServer) => {}
             other => panic!("expected Control(ReconnectedServer), got {other:?}"),
         }
-    }
-
-    #[test]
-    fn decode_code_31_restart_emits_typed_variant_and_clears_delta_state() {
-        // Seed delta state so we can verify it was cleared.
-        let mut local_contracts: FxHashMap<i32, Arc<Contract>> = FxHashMap::default();
-        local_contracts.insert(42, Arc::new(Contract::stock("AAPL")));
-        let authenticated = AtomicBool::new(true);
-        let shutdown = AtomicBool::new(false);
-        let mut delta_state = DeltaState::new();
-        // Seed a real absolute trade so the delta-decode baseline is
-        // populated; the Restart arm must clear it.
-        let seed_row = encode_fit_row(&[42, 34_200_000, 1, 50, 6, 5_500_000, 57, 6, 20_250_428]);
-        let seed = decode_frame(
-            StreamMsgType::Trade,
-            &seed_row,
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        assert!(seed.is_some(), "seed trade must decode");
-        assert_ne!(
-            delta_state.state_sizes(),
-            0,
-            "seed trade must populate the delta baseline"
-        );
-
-        let primary = decode_frame(
-            StreamMsgType::Restart,
-            &[],
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let primary_internal = primary.expect("Restart must emit a primary event");
-        match expect_public(&primary_internal) {
-            StreamEvent::Control(StreamControl::Restart) => {}
-            other => panic!("expected Control(Restart), got {other:?}"),
-        }
-        assert_eq!(
-            delta_state.state_sizes(),
-            0,
-            "Restart must clear delta state so downstream deltas don't \
-             decode against a stale baseline"
-        );
-    }
-
-    /// A server-side reconnect (code 13, `ReconnectedServer`) re-establishes
-    /// the upstream session without dropping the client's TCP socket, so the
-    /// io_loop's own reconnect clear never runs. The fresh backend restarts
-    /// its FIT delta stream: the first tick per contract is absolute again.
-    /// The `Reconnected` arm must clear the delta-decode state so that fresh
-    /// absolute row decodes as a clean baseline. Without the clear the row is
-    /// mistaken for a delta and accumulated onto the stale pre-reconnect
-    /// baseline, mangling the tick — the user-reported post-reconnect desync.
-    ///
-    /// Pins the value path (the emitted trade price), which is unambiguous:
-    /// with the clear the post-reconnect absolute price is exactly the fresh
-    /// row's price; without it the price is `fresh + stale` and the assertion
-    /// fails. This is the test that fails before the fix and passes after.
-    #[test]
-    fn server_reconnect_resets_delta_state_so_next_tick_is_fresh_baseline() {
-        let cid = 200;
-        // An 8-field FPSS stream trade row for `cid`, price cell = 18_750_000.
-        let abs_row = |price: i32| {
-            encode_fit_row(&[
-                cid,        // contract_id
-                34_200_000, // ms_of_day
-                1,          // sequence
-                100,        // size
-                0,          // condition
-                price,      // price
-                57,         // exchange
-                8,          // price_type
-                20_250_428, // date
-            ])
-        };
-
-        let mut local_contracts: FxHashMap<i32, Arc<Contract>> = FxHashMap::default();
-        local_contracts.insert(cid, Arc::new(Contract::stock("SPY")));
-        let authenticated = AtomicBool::new(true);
-        let shutdown = AtomicBool::new(false);
-        let mut delta_state = DeltaState::new();
-
-        let price_of = |evt: Option<FpssEventInternal>| -> f64 {
-            match expect_public(&evt.expect("trade must emit a primary event")) {
-                StreamEvent::Data(StreamData::Trade { price, .. }) => *price,
-                other => panic!("expected Data(Trade), got {other:?}"),
-            }
-        };
-
-        // 1) Seed an absolute baseline trade for `cid`.
-        let baseline_price = 18_750_000;
-        let p0 = decode_frame(
-            StreamMsgType::Trade,
-            &abs_row(baseline_price),
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let p0 = price_of(p0);
-
-        // 2) Server-side transparent reconnect: socket stays up, server
-        //    restarts its delta stream. This arm must clear delta state.
-        let rc = decode_frame(
-            StreamMsgType::Reconnected,
-            &[],
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        match expect_public(&rc.expect("Reconnected must emit a primary event")) {
-            StreamEvent::Control(StreamControl::ReconnectedServer) => {}
-            other => panic!("expected Control(ReconnectedServer), got {other:?}"),
-        }
-
-        // 3) Fresh absolute trade from the restarted stream, different price.
-        //    The contract cache was cleared too, so re-announce it (mirrors
-        //    the server re-sending CONTRACT after a restart).
-        local_contracts.insert(cid, Arc::new(Contract::stock("SPY")));
-        let fresh_price = 99_990_000;
-        let p1 = decode_frame(
-            StreamMsgType::Trade,
-            &abs_row(fresh_price),
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let p1 = price_of(p1);
-
-        let expected = Price::new(fresh_price, 8).to_f64();
-        assert!(
-            (p0 - Price::new(baseline_price, 8).to_f64()).abs() < f64::EPSILON,
-            "baseline trade must decode to its absolute price"
-        );
-        // The load-bearing assertion: post-reconnect the price is the FRESH
-        // absolute value, not `fresh + stale`. Without the `Reconnected` clear
-        // the row is treated as a delta and `price` decodes to
-        // `(fresh + baseline)` (a mangled tick) and this fails.
-        assert!(
-            (p1 - expected).abs() < f64::EPSILON,
-            "post server-reconnect trade must decode as a FRESH absolute \
-             baseline (expected price {expected}, got {p1}); a stale baseline \
-             would accumulate the fresh row as a delta and mangle the tick"
-        );
     }
 
     // -----------------------------------------------------------------------
@@ -1394,81 +1159,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Empty-contract sentinel path: tick arrives BEFORE ContractAssigned.
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn quote_for_unknown_contract_id_uses_empty_contract_sentinel() {
-        let mut local_contracts: FxHashMap<i32, Arc<Contract>> = FxHashMap::default();
-        let authenticated = AtomicBool::new(true);
-        let shutdown = AtomicBool::new(false);
-        let mut delta_state = DeltaState::new();
-
-        // Craft a minimal FIT quote payload for contract_id 999 with no
-        // matching ContractAssigned. The contract cache lookup MUST miss
-        // and the decoded Quote MUST carry the empty-contract sentinel.
-        const FIELD_SEP: u8 = 0xB;
-        const END_NIB: u8 = 0xD;
-        fn nibbles(val: i32) -> Vec<u8> {
-            let abs = (val as i64).unsigned_abs();
-            let s = abs.to_string();
-            s.chars().map(|c| c.to_digit(10).unwrap() as u8).collect()
-        }
-        let mut nibs: Vec<u8> = Vec::new();
-        for (i, v) in [999i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].iter().enumerate() {
-            if i > 0 {
-                nibs.push(FIELD_SEP);
-            }
-            nibs.extend(nibbles(*v));
-        }
-        nibs.push(END_NIB);
-        let mut bytes = Vec::new();
-        let mut j = 0;
-        while j < nibs.len() {
-            let h = nibs[j];
-            let l = if j + 1 < nibs.len() { nibs[j + 1] } else { 0 };
-            bytes.push((h << 4) | (l & 0x0F));
-            j += 2;
-        }
-
-        let primary = decode_frame(
-            StreamMsgType::Quote,
-            &bytes,
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let primary_internal = primary.expect("Quote must emit a primary event");
-        match expect_public(&primary_internal) {
-            StreamEvent::Data(StreamData::Quote { contract, .. }) => {
-                // The type-safe sentinel check: sec_type is Unknown,
-                // not Stock. Consumers no longer have to rely on
-                // `root.is_empty()` to detect the pre-ContractAssigned
-                // state.
-                assert_eq!(
-                    contract.sec_type,
-                    crate::tdbe::types::enums::SecType::Unknown,
-                    "missing contract_id must surface sec_type = Unknown"
-                );
-                // The sentinel's `symbol` carries the unresolved wire id
-                // under the `__pending:` prefix so downstream consumers
-                // (notably the WS bridge) can surface the diagnostic
-                // without re-introducing the wire id on the public
-                // `StreamData` surface.
-                assert_eq!(
-                    &*contract.symbol, "__pending:999",
-                    "unresolved sentinel must encode the wire id under \
-                     the `__pending:` prefix"
-                );
-            }
-            other => panic!("expected Data(Quote), got {other:?}"),
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // Non-zero Ping payload: every byte must survive the control dispatch.
     // -----------------------------------------------------------------------
 
@@ -1484,98 +1174,6 @@ mod tests {
                 assert_eq!(payload.as_slice(), &[0u8, 1u8, 2u8]);
             }
             other => panic!("expected Control(Ping), got {other:?}"),
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Restart arm MUST clear local_contracts, mirroring the START/STOP arms.
-    // Without this, contract IDs the server reuses or re-announces after a
-    // restart would resolve to stale shapes.
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn restart_clears_local_contracts() {
-        use crate::fpss::protocol::Contract as ProtoContract;
-
-        let mut local_contracts: FxHashMap<i32, Arc<Contract>> = FxHashMap::default();
-        let authenticated = AtomicBool::new(true);
-        let shutdown = AtomicBool::new(false);
-        let mut delta_state = DeltaState::new();
-
-        // Seed the thread-local cache (as if a ContractAssigned had arrived).
-        let seeded = Arc::new(ProtoContract::stock("SEED"));
-        local_contracts.insert(42, Arc::clone(&seeded));
-
-        let primary = decode_frame(
-            StreamMsgType::Restart,
-            &[],
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let primary_internal = primary.expect("Restart must emit a primary event");
-        match expect_public(&primary_internal) {
-            StreamEvent::Control(StreamControl::Restart) => {}
-            other => panic!("expected Control(Restart), got {other:?}"),
-        }
-        assert!(
-            local_contracts.is_empty(),
-            "Restart must clear the thread-local contract cache"
-        );
-
-        // A subsequent tick on the now-unknown ID MUST route through
-        // the empty-contract sentinel, not the pre-restart SEED shape.
-        const FIELD_SEP: u8 = 0xB;
-        const END_NIB: u8 = 0xD;
-        fn nibbles(val: i32) -> Vec<u8> {
-            let abs = (val as i64).unsigned_abs();
-            let s = abs.to_string();
-            s.chars().map(|c| c.to_digit(10).unwrap() as u8).collect()
-        }
-        let mut nibs: Vec<u8> = Vec::new();
-        for (i, v) in [42i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].iter().enumerate() {
-            if i > 0 {
-                nibs.push(FIELD_SEP);
-            }
-            nibs.extend(nibbles(*v));
-        }
-        nibs.push(END_NIB);
-        let mut bytes = Vec::new();
-        let mut j = 0;
-        while j < nibs.len() {
-            let h = nibs[j];
-            let l = if j + 1 < nibs.len() { nibs[j + 1] } else { 0 };
-            bytes.push((h << 4) | (l & 0x0F));
-            j += 2;
-        }
-
-        let primary = decode_frame(
-            StreamMsgType::Quote,
-            &bytes,
-            0,
-            &authenticated,
-            &mut local_contracts,
-            &shutdown,
-            &mut delta_state,
-            no_bar,
-        );
-        let primary_internal = primary.expect("Quote must emit a primary event");
-        match expect_public(&primary_internal) {
-            StreamEvent::Data(StreamData::Quote { contract, .. }) => {
-                assert_eq!(
-                    contract.sec_type,
-                    crate::tdbe::types::enums::SecType::Unknown,
-                    "post-Restart tick on known-but-cleared ID must surface Unknown"
-                );
-                assert_ne!(
-                    &*contract.symbol, "SEED",
-                    "post-Restart decoder must NOT resurrect the pre-restart Contract"
-                );
-            }
-            other => panic!("expected Data(Quote), got {other:?}"),
         }
     }
 
@@ -1866,11 +1464,85 @@ mod tests {
         assert_eq!(session.trade(7, 5_000, 1, (20_600, 8)), None);
         assert_eq!(session.bar(7, row), [None, first("MSFT")]);
 
-        // A bar with no contract yet is delivered but, as in the terminal, not
-        // kept.
-        assert!(session.bar(99, row)[1].is_some());
+        // A bar for no known contract is neither delivered nor kept.
+        assert_eq!(session.bar(99, row), [None, None]);
+        session.assign(99, "TSLA");
         assert_eq!(session.trade(99, 1_000, 1, (20_600, 8)), None);
         assert_eq!(session.trade(99, 2_000, 1, (20_600, 8)), None);
+    }
+
+    /// The bid and ask of the quote a row changes, with its time.
+    fn quote(session: &mut Session, code: StreamMsgType, row: &[i32]) -> Option<(i32, f64, f64)> {
+        match session.feed(code, &encode_fit_row(row))[1].as_ref()? {
+            FpssEventInternal::Data(StreamData::Quote {
+                ms_of_day,
+                bid,
+                ask,
+                ..
+            }) => Some((*ms_of_day, *bid, *ask)),
+            other => panic!("expected a quote, got {other:?}"),
+        }
+    }
+
+    const FULL_QUOTE: [i32; 12] = [
+        7, 34_200_000, 10, 1, 10_000, 50, 10, 1, 10_010, 50, 8, 20_260_701,
+    ];
+
+    #[test]
+    fn a_tick_for_a_contract_that_is_not_known_changes_nothing() {
+        let mut session = Session::new();
+        session.assign(7, "AAPL");
+        quote(&mut session, StreamMsgType::Quote, &FULL_QUOTE).expect("a quote");
+        session.feed(StreamMsgType::Stop, &[]);
+        // A late change from the session that has ended.
+        let late = [7, 5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        assert_eq!(quote(&mut session, StreamMsgType::Quote, &late), None);
+        session.assign(7, "MSFT");
+        assert_eq!(
+            quote(&mut session, StreamMsgType::Quote, &FULL_QUOTE),
+            Some((34_200_000, 100.0, 100.1))
+        );
+    }
+
+    #[test]
+    fn a_market_value_row_that_is_not_a_quote_changes_nothing() {
+        let mut session = Session::new();
+        session.assign(7, "AAPL");
+        quote(&mut session, StreamMsgType::Quote, &FULL_QUOTE).expect("a quote");
+        // In the trade layout, and with a bid change in a row too short.
+        for row in [&[7, 100, 5, 0, 0, 10, 0, 0, 0][..], &[7, 0, 0, 0, 5]] {
+            assert_eq!(
+                quote(&mut session, StreamMsgType::MarketValue, row),
+                None,
+                "{row:?}"
+            );
+        }
+        assert_eq!(
+            quote(&mut session, StreamMsgType::Quote, &[7, 1_000, 0, 0, 1]),
+            Some((34_201_000, 100.01, 100.1))
+        );
+    }
+
+    #[test]
+    fn a_server_reconnect_or_restart_keeps_the_contracts_and_their_rows() {
+        for code in [StreamMsgType::Reconnected, StreamMsgType::Restart] {
+            let mut session = Session::new();
+            session.assign(7, "AAPL");
+            quote(&mut session, StreamMsgType::Quote, &FULL_QUOTE).expect("a quote");
+            session.bar(7, [20_600, 20_650, 20_500, 20_600, 10, 1, 8]);
+            session.trade(7, 1_000, 5, (20_600, 8));
+
+            session.feed(code, &[]);
+            assert_eq!(
+                quote(&mut session, StreamMsgType::Quote, &[7, 1_000, 0, 0, 1]),
+                Some((34_201_000, 100.01, 100.1)),
+                "{code:?}"
+            );
+            assert!(
+                session.trade(7, 2_000, 5, (20_600, 8)).is_some(),
+                "{code:?}"
+            );
+        }
     }
 
     #[test]
@@ -1911,12 +1583,7 @@ mod tests {
 
     #[test]
     fn bars_start_over_with_the_session() {
-        for reset in [
-            StreamMsgType::Start,
-            StreamMsgType::Stop,
-            StreamMsgType::Restart,
-            StreamMsgType::Reconnected,
-        ] {
+        for reset in [StreamMsgType::Start, StreamMsgType::Stop] {
             let mut session = Session::new();
             session.assign(7, "NVDA");
             session.bar(7, [20_600, 20_650, 20_500, 20_600, 10, 1, 8]);
@@ -2214,8 +1881,8 @@ mod tests {
     /// The delta-decode maps grow with the live universe and retain every
     /// distinct contract id within a session: there is no per-session cap
     /// (the terminal imposes none), so a large distinct-id universe is held
-    /// in full. The maps reset only at START/STOP/RESTART/RECONNECTED
-    /// session boundaries via `DeltaState::clear`.
+    /// in full. The maps reset only at START/STOP and on a reconnect, via
+    /// `DeltaState::clear`.
     #[test]
     fn delta_state_normal_session_retains_all_contracts() {
         let mut delta_state = DeltaState::new();
@@ -2225,7 +1892,7 @@ mod tests {
         for id in 0..n {
             let payload = encode_fit_row(&[id, 34_200_000, 0, 50, 6, 5_500_000, 57, 6, 20_250_428]);
             delta_state
-                .decode_tick(
+                .decode_shape(
                     Baseline::Trade,
                     StreamMsgType::Trade as u8,
                     &payload,

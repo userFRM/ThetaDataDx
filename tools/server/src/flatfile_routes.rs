@@ -58,7 +58,7 @@ where
         Ok(args) => args,
         Err(error) => return handler::endpoint_error_response(ep, error),
     };
-    let format = match handler::parse_response_format(&params) {
+    let format = match handler::parse_response_format(&params, client.as_ref().account_created()) {
         Ok(format) => format,
         Err(error) => return handler::endpoint_error_response(ep, error),
     };
