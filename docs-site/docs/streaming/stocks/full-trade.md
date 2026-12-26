@@ -7,7 +7,7 @@ description: "Every trade across all stocks in one subscription."
 
 # Stock Full Trades
 
-Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers three events, not just the trade: a `Quote` (the last BBO), an `Ohlcvc` bar, and then the `Trade` print itself. Read the symbol off each event's `contract`.
+Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers more than the trade: a `Quote` (the last BBO) and the symbol's current `Ohlcvc` bar arrive before each `Trade` print. Read the symbol off each event's `contract`.
 
 The snippets below assume a connected client with streaming started; see [Getting Started](/streaming/) for the connect-and-stream ladder.
 
@@ -149,7 +149,7 @@ websocat ws://127.0.0.1:25520/v1/events
 
 ## What the stream delivers
 
-This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last BBO) and the `Ohlcvc` bar are sent automatically before the trade occurs, then the `Trade` follows. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
+This is not a trade-only feed. For every traded contract the stream delivers three event types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last BBO) and the contract's current `Ohlcvc` bar arrive automatically before each trade, then the `Trade` follows. Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract identity off every event's `contract`.
 
 **Per-contract sequence**
 
@@ -162,7 +162,9 @@ trade  QQQ  price, size, exchange, condition
 
 ## OHLC bars
 
-The `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract before its trade, and you do not subscribe to them separately.
+The `Ohlcvc` bars come with this stream, and you do not subscribe to them separately. ThetaData sends one for each traded contract, before its first trade and with that trade counted. The SDK adds every later trade to it, as the terminal does, and delivers the current bar before that trade. A bar therefore counts the trade that follows it, so do not add the trades to it again. A trade's price counts in cents, or finer where ThetaData's bar is finer: a trade at 206.425 closes at 206.42. ThetaData sends some bars in tenths or whole dollars, so a contract's first bar can lack the cents, and so can its open, and a high or low that no later trade passes, for the rest of the session.
+
+The bars are part of the event volume: the stream carries one more event for every trade.
 
 ## Before you subscribe
 

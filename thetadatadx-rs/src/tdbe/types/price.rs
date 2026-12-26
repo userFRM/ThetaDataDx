@@ -212,6 +212,25 @@ impl Price {
         }
     }
 
+    /// This price in `price_type`, cut off towards zero where that type is the
+    /// coarser: 206.425 in cents is 206.42. A type as fine or finer holds the
+    /// price exactly, so it comes back as it is.
+    #[inline]
+    pub(crate) fn cut_to(self, price_type: PriceType) -> Self {
+        // Type 0 is an absent price, which reads as zero.
+        if self.price_type.get() == 0 || price_type.get() == 0 {
+            return Self::default();
+        }
+        if price_type <= self.price_type {
+            return self;
+        }
+        let exp = usize::from(price_type.0 - self.price_type.0);
+        // The quotient is no larger than the `i32` it comes from.
+        #[allow(clippy::cast_possible_truncation)]
+        let value = (i64::from(self.value) / POW10_I64[exp]) as i32;
+        Self { value, price_type }
+    }
+
     /// Normalize both prices to the same type for value equality. Scales
     /// to a common base in i64, falling back to f64 only when the exponent
     /// gap would overflow.

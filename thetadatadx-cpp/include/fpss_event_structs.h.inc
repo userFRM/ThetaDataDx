@@ -75,7 +75,7 @@ typedef struct {
     uint64_t received_at_ns;
 } ThetaDataDxStreamMarketValue;
 
-/* Streaming OHLCVC bar. */
+/* Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted. */
 typedef struct {
     ThetaDataDxContract contract;
     int32_t ms_of_day;

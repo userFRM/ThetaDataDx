@@ -247,7 +247,7 @@ macro_rules! __config {
                 doc: ["Current `streaming.keepalive_retries` value."],
             }
             get thetadatadx_config_get_streaming_ring_size(out: usize) [streaming.ring_size] {
-                default: 131_072,
+                default: 524_288,
                 doc: ["Current `streaming.ring_size` value."],
             }
             set thetadatadx_config_set_wait_mode(mode: i32) [streaming.wait_mode] {

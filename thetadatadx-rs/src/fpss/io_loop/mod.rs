@@ -1027,6 +1027,11 @@ where
                             &mut local_contracts,
                             &shutdown,
                             &mut delta_state,
+                            |bar| {
+                                if producer.try_publish(|slot| slot.event = bar).is_err() {
+                                    dropped.fetch_add(1, Ordering::Relaxed);
+                                }
+                            },
                         );
 
                         // Correlate a subscription response to the subscribe it

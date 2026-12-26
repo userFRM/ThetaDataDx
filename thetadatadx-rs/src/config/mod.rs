@@ -1304,7 +1304,7 @@ mod config_file {
         /// [streaming]
         /// hosts = ["nj-a.thetadata.us:20000", "nj-b.thetadata.us:20000"]
         /// reconnect_wait = 2000
-        /// ring_size = 131072
+        /// ring_size = 524288
         ///
         /// [grpc]
         /// stream_window_size_kb = 8192

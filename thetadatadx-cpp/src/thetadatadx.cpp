@@ -137,7 +137,7 @@ StreamingClient StreamingClient::from_file(const std::string& path, const Config
 //
 // Member destruction order (REVERSE declaration order): `handle_` first,
 // `callback_` second. The `handle_` deleter calls `thetadatadx_streaming_free` which
-// performs an internal 5 s drain barrier — see the ordering invariant
+// performs an internal 20 s drain barrier — see the ordering invariant
 // comment above the member declarations in the header.
 //
 // The body raises the shutdown signal early so the consumer thread starts
@@ -154,7 +154,7 @@ StreamingClient StreamingClient::from_file(const std::string& path, const Config
 StreamingClient::~StreamingClient() {
     if (handle_) {
         thetadatadx_streaming_shutdown(handle_.get());
-        int drained = thetadatadx_streaming_await_drain(handle_.get(), 5000);
+        int drained = thetadatadx_streaming_await_drain(handle_.get(), 20000);
         // Only rescue the retired session when a callback was actually
         // installed: `callback_` is non-null only after a successful
         // `set_callback`, which is the sole path that starts the consumer

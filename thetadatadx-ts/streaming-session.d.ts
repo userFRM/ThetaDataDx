@@ -3,7 +3,7 @@
  *
  * `await using session = await client.streaming(callback)` (TC39 explicit
  * resource management) registers the callback via `startStreaming`
- * and pairs `stopStreaming()` + `awaitDrain(5000)` on dispose, mirroring
+ * and pairs `stopStreaming()` + `awaitDrain(20000)` on dispose, mirroring
  * the C++ RAII destructor in `thetadatadx-cpp/src/thetadatadx.cpp`.
  *
  * The runtime wrapper proxies every attribute access to the underlying
@@ -82,7 +82,7 @@ export type StreamEventCallback = (event: StreamEvent) => void;
  * Context object returned by `client.streaming(callback)`. Implements
  * `Symbol.asyncDispose` so `await using session = ...` blocks pair
  * `startStreaming` (on the awaited factory call) with
- * `stopStreaming() + awaitDrain(5000)` on scope exit. The ring-drain
+ * `stopStreaming() + awaitDrain(20000)` on scope exit. The ring-drain
  * barrier guarantees the consumer thread has stopped and enqueues no
  * further events before the JS closure is released. It is not an exact
  * "no callback after dispose" barrier on the napi delivery path:
@@ -134,7 +134,7 @@ declare module './index' {
      *
      * `await using session = await client.streaming(callback)` registers
      * `callback` via `startStreaming` and pairs `stopStreaming()` +
-     * `awaitDrain(5000)` on scope exit, mirroring the C++ RAII
+     * `awaitDrain(20000)` on scope exit, mirroring the C++ RAII
      * destructor in `thetadatadx-cpp/src/thetadatadx.cpp`. If the drain barrier
      * times out, `console.warn` fires but the `using` scope exits
      * normally so any error from the body is not masked.
@@ -182,7 +182,7 @@ declare module './index' {
      * Open a context-managed streaming session over this standalone client:
      * `await using session = await streamingClient.streaming(callback)`
      * registers `callback` via `startStreaming` and pairs `stopStreaming()` +
-     * `awaitDrain(5000)` on scope exit, the same RAII semantics as the unified
+     * `awaitDrain(20000)` on scope exit, the same RAII semantics as the unified
      * {@link Client.streaming} helper.
      */
     streaming(callback: StreamEventCallback): Promise<StandaloneStreamingSession>;

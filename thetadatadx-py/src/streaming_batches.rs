@@ -70,7 +70,7 @@ pub(crate) fn open_reader(
     // object is touched inside the detached region.
     let stream = py.detach(|| builder.build()).map_err(to_py_err)?;
     Ok(RecordBatchStream {
-        inner: Arc::new(stream),
+        inner: Some(Arc::new(stream)),
         pull: Arc::new(tokio::sync::Mutex::new(())),
     })
 }
@@ -97,10 +97,26 @@ pub(crate) fn open_reader(
 /// signal).
 #[pyclass]
 pub struct RecordBatchStream {
-    inner: Arc<CoreRecordBatchStream>,
+    /// `None` only while the reader is being dropped.
+    inner: Option<Arc<CoreRecordBatchStream>>,
     /// Serialises pulls. The core keeps a single waker for a waiting pull,
     /// so two concurrent pulls would leave the first one never woken.
     pull: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for RecordBatchStream {
+    /// Drops the session with the GIL released: the drop waits for the
+    /// stream's I/O thread, which takes the GIL to log its last events.
+    fn drop(&mut self) {
+        let inner = self.inner.take();
+        Python::attach(|py| py.detach(|| drop(inner)));
+    }
+}
+
+impl RecordBatchStream {
+    fn core(&self) -> &Arc<CoreRecordBatchStream> {
+        self.inner.as_ref().expect("held until the drop")
+    }
 }
 
 /// Await the next batch of `reader`, `None` at end of stream. A pending pull
@@ -112,7 +128,7 @@ fn next_batch(
 + Send
 + 'static
 + use<> {
-    let inner = Arc::clone(&reader.inner);
+    let inner = Arc::clone(reader.core());
     let pull = Arc::clone(&reader.pull);
     async move {
         let _turn = pull.lock().await;
@@ -209,7 +225,7 @@ impl RecordBatchStream {
         // `__next__` / `__anext__` pull is unblocked rather than deadlocked.
         // Releasing the GIL keeps the dispatcher's per-batch `Python::attach`
         // from contending with this call.
-        let inner = Arc::clone(&self.inner);
+        let inner = Arc::clone(self.core());
         py.detach(move || inner.close_shared());
     }
 
@@ -217,7 +233,7 @@ impl RecordBatchStream {
     /// `pyarrow.Schema`.
     #[getter]
     fn schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let schema = self.inner.schema();
+        let schema = self.core().schema();
         schema_to_pyarrow(py, &schema)
     }
 
@@ -225,7 +241,7 @@ impl RecordBatchStream {
     /// policy. Always `0` under `block` (the default).
     #[getter]
     fn dropped(&self) -> u64 {
-        self.inner.dropped()
+        self.core().dropped()
     }
 }
 

@@ -521,7 +521,7 @@ int32_t thetadatadx_config_set_reconnect_callback(ThetaDataDxConfig* config, The
 /**
  * Set the streaming event ring buffer size (slots). Must be a power of two
  * from 64 to 2^24; invalid values are rejected at the setter
- * (thetadatadx_last_error). Default 131_072.
+ * (thetadatadx_last_error). Default 524_288.
  * @param config Config handle to mutate; no-op when NULL.
  * @param n Ring buffer size in slots (power of two, 64 to 2^24).
  */
@@ -936,7 +936,7 @@ typedef void (*ThetaDataDxStreamCallback)(const ThetaDataDxStreamEvent* event, v
  *
  *  `ctx` MUST remain valid until ONE of: (a) thetadatadx_streaming_free() returns
  *  (which performs shutdown if needed and applies the drain barrier
- *  internally with a 5 s timeout), or (b) thetadatadx_streaming_shutdown() /
+ *  internally with a 20 s timeout), or (b) thetadatadx_streaming_shutdown() /
  *  thetadatadx_streaming_reconnect() returns AND thetadatadx_streaming_await_drain() has
  *  returned 1. The consumer thread accesses ctx on every event and on
  *  every thetadatadx_streaming_reconnect(), serially on a single thread. Freeing ctx
@@ -1066,14 +1066,14 @@ int thetadatadx_streaming_await_drain(const ThetaDataDxStreamHandle* h, uint64_t
 
 /** Free the streaming handle. If streaming is still live, this stops it
  *  first. Returns only after the registered callback has finished firing
- *  (internal 5-second drain barrier). On drain timeout it logs an error and
+ *  (internal 20-second drain barrier). On drain timeout it logs an error and
  *  proceeds with destruction; in that diagnostic case the callback may still
  *  be firing, so user code must keep ctx valid past return. Under normal
  *  operation drain completes in low single-digit milliseconds, so ctx is
  *  safe to free immediately on return.
  *  @warning Do NOT call this from inside the registered callback. The drain
  *           barrier waits for the callback to return, so a self-call blocks for
- *           the full 5-second timeout, then destroys the handle and resumes the
+ *           the full 20-second timeout, then destroys the handle and resumes the
  *           callback against freed state (use-after-free). Tear the handle down
  *           from another thread: signal the callback to stop and free after it
  *           returns, or free from the owning thread once streaming is done.
@@ -1112,7 +1112,7 @@ ThetaDataDxClient* thetadatadx_client_connect_from_file(const char* path, const 
  *
  *  `ctx` MUST remain valid until ONE of: (a) thetadatadx_client_free()
  *  returns (which calls stop_streaming and applies the drain barrier
- *  internally with a 5 s timeout), (b) thetadatadx_client_stop_streaming() /
+ *  internally with a 20 s timeout), (b) thetadatadx_client_stop_streaming() /
  *  thetadatadx_client_reconnect() returns AND thetadatadx_client_await_drain() has
  *  returned 1, or (c) a successful replacement thetadatadx_client_set_callback
  *  has returned AND thetadatadx_client_await_drain() has returned 1 for the
@@ -1319,7 +1319,7 @@ char* thetadatadx_client_last_connected_addr(const ThetaDataDxClient* handle);
 uint64_t thetadatadx_client_panic_count(const ThetaDataDxClient* handle);
 
 /** Free a unified client handle. Calls thetadatadx_client_stop_streaming
- *  internally, then waits up to 5 seconds for the registered callback to
+ *  internally, then waits up to 20 seconds for the registered callback to
  *  finish firing before destroying the handle. On drain timeout it logs an
  *  error and proceeds with destruction; in that diagnostic case the callback
  *  may still be firing, so user code must keep ctx valid past return. Under
@@ -1327,7 +1327,7 @@ uint64_t thetadatadx_client_panic_count(const ThetaDataDxClient* handle);
  *  is safe to free immediately on return.
  *  @warning Do NOT call this from inside the registered callback. The drain
  *           barrier waits for the callback to return, so a self-call blocks for
- *           the full 5-second timeout, then destroys the handle and resumes the
+ *           the full 20-second timeout, then destroys the handle and resumes the
  *           callback against freed state (use-after-free). Tear the handle down
  *           from another thread: signal the callback to stop and free after it
  *           returns, or free from the owning thread once streaming is done.

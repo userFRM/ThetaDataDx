@@ -4,7 +4,7 @@
  * lifecycle.
  *
  * On `[Symbol.asyncDispose]`, `stopStreaming()` is called and then the
- * async ring-drain barrier `awaitDrain(5000)` is awaited, so the
+ * async ring-drain barrier `awaitDrain(20000)` is awaited, so the
  * streaming consumer thread has stopped and enqueues no further events
  * before the JS callback closure is released. This mirrors the C++ RAII
  * destructor in `thetadatadx-cpp/src/thetadatadx.cpp`.
@@ -200,12 +200,12 @@ function rethrowTyped(err) {
 }
 
 // Drain timeout applied on `[Symbol.asyncDispose]`. Matches the C++
-// destructor's 5 s budget in `thetadatadx-cpp/src/thetadatadx.cpp` and the FFI
-// free-path budget in `thetadatadx-ffi/src/streaming.rs::FREE_DRAIN_TIMEOUT`.
+// destructor's 20 s budget in `thetadatadx-cpp/src/thetadatadx.cpp` and the FFI
+// free-path budget in `thetadatadx-ffi/src/streaming.rs::DRAIN_TIMEOUT`.
 // Cross-binding parity matters more than tunability here -- a slow
-// JS callback that needs more than 5 s to drain is already a contract
+// JS callback that needs more than 20 s to drain is already a contract
 // violation worth surfacing.
-const EXIT_DRAIN_TIMEOUT_MS = 5000;
+const EXIT_DRAIN_TIMEOUT_MS = 20000;
 
 // Wrapper-defined member names. Lookups for these resolve on the
 // session itself; everything else proxies to the underlying

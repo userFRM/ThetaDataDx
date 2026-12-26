@@ -2,7 +2,7 @@
 // tests. Pins the contract that the wrapper:
 //   * exists on the package's CJS entry point
 //   * defines a `Symbol.asyncDispose` slot
-//   * pairs `stopStreaming()` + `awaitDrain(5000)` on dispose
+//   * pairs `stopStreaming()` + `awaitDrain(20000)` on dispose
 //   * fires `console.warn` when `awaitDrain` returns `false`
 //   * proxies subscription methods to the underlying `Client`
 //     via the `Proxy` SSOT path
@@ -63,7 +63,7 @@ describe('streaming-session wrapper', () => {
 
     // asyncDispose should call stop then awaitDrain in that order.
     await session[Symbol.asyncDispose]();
-    assert.deepEqual(calls, ['stopStreaming', ['awaitDrain', 5000]]);
+    assert.deepEqual(calls, ['stopStreaming', ['awaitDrain', 20000]]);
   });
 
   it('warns to console when awaitDrain returns false', async () => {
@@ -85,7 +85,7 @@ describe('streaming-session wrapper', () => {
     }
     assert.equal(warned.length, 1, 'console.warn should fire exactly once on drain timeout');
     assert.match(warned[0], /drain timed out/, 'warning text should mention drain timeout');
-    assert.match(warned[0], /5000ms/, 'warning text should include the 5000ms timeout');
+    assert.match(warned[0], /20000ms/, 'warning text should include the 20000ms timeout');
   });
 
   // A closed client throws on the `stream` getter ("client is closed"); the
@@ -136,7 +136,7 @@ describe('streaming-session wrapper', () => {
     await session[Symbol.asyncDispose]();
     assert.deepEqual(
       calls,
-      ['stopStreaming', ['awaitDrain', 5000]],
+      ['stopStreaming', ['awaitDrain', 20000]],
       'a session over a standalone client must stop + drain, not no-op',
     );
   });
