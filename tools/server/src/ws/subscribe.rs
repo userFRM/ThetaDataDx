@@ -68,11 +68,13 @@ fn read_integer(value: &sonic_rs::Value) -> Option<i64> {
         .or_else(|| value.as_str()?.trim().parse().ok())
 }
 
-/// A boolean, or text that holds one, as the terminal reads it.
+/// A boolean, or text that holds one, as the terminal reads it. A number is
+/// false there.
 fn read_bool(value: &sonic_rs::Value) -> Option<bool> {
     value
         .as_bool()
         .or_else(|| Some(value.as_str()?.trim().eq_ignore_ascii_case("true")))
+        .or_else(|| value.is_number().then_some(false))
 }
 
 /// Parse and handle a client subscription command.
@@ -663,7 +665,12 @@ mod tests {
     /// a subscribe would turn a removal into its opposite.
     #[test]
     fn a_command_with_its_values_as_text_reads_as_with_json_values() {
-        for (text, value) in [("\"false\"", false), ("\"True\"", true), ("false", false)] {
+        for (text, value) in [
+            ("\"false\"", false),
+            ("\"True\"", true),
+            ("false", false),
+            ("0", false),
+        ] {
             assert_eq!(read_bool(&read_message(text).unwrap()), Some(value));
         }
         for text in ["7", "\"7\""] {
