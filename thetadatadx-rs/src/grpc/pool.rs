@@ -113,6 +113,7 @@ impl ChannelPool {
     /// Panics if `channels` is empty. A pool must have at least one
     /// member; an empty pool has no semantics that would make
     /// `next()` succeed.
+    #[cfg(any(test, feature = "__test-helpers"))]
     #[must_use]
     pub fn from_channels(channels: Vec<Channel>) -> Self {
         assert!(
