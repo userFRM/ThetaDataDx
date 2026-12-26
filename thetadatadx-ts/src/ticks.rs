@@ -7,6 +7,10 @@
 //! object is built, and `__paste!` joins the pieces of a doc line into one
 //! literal.
 
+use napi::bindgen_prelude::Either4::{self, A as Number, B as Int64, C as Bool, D as Text};
+use napi::bindgen_prelude::{Function, HandleScope, JsValuesTupleIntoVec, ToNapiValue, i64n};
+use napi::{Env, JsValue, Unknown, sys};
+
 use super::*;
 
 /// Expands every table entry.
@@ -74,7 +78,7 @@ macro_rules! ts_tick {
         ts_tick! { @cols $st [$($done)* { $f [f64] copy [] }] $rest }
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident bool []) => {
-        ts_tick! { @cols $st [$($done)* { $f [bool] copy [] }] $rest }
+        ts_tick! { @cols $st [$($done)* { $f [bool] bool [] }] $rest }
     };
     (@col $st:tt [$($done:tt)*] $rest:tt $f:ident String []) => {
         ts_tick! { @cols $st [$($done)* { $f [String] string [] }] $rest }
@@ -93,7 +97,7 @@ macro_rules! ts_tick {
             #[doc = $($summary)*]
             $(#[doc = ""] #[doc = $more])*
             #[must_use]
-            #[napi(object)]
+            #[napi(object, object_to_js = false)]
             #[derive(Clone)]
             pub struct $name {
                 $(pub $f: $($tsty)*,)*
@@ -116,20 +120,24 @@ macro_rules! ts_tick {
                 )*
             }
 
-            pub(crate) fn [<$name:snake s_to_class_vec>](ticks: &[thetadatadx::$name]) -> Vec<$name> {
-                ticks
-                    .iter()
-                    .map(|t| $name {
-                        $($f: ts_tick!(@to_js $conv t $f [$($has)?]),)*
-                        $(
-                            $exp: t.has_contract_id().then_some(f64::from(t.$exp)),
-                            $strike: t.has_contract_id().then_some(t.$strike),
-                            $right: if t.$right == '\0' { None } else { Some(t.$right.to_string()) },
-                        )?
-                        $($flag: ($lo..=$hi).contains(&t.$field),)*
-                        $($acc: thetadatadx::time::date_ms_to_epoch_ms(t.$date, t.$ms).map(BigInt::from),)*
-                    })
-                    .collect()
+            impl Row for thetadatadx::$name {
+                fn cells(&self) -> Cells {
+                    let mut cells = Cells::default();
+                    $(ts_tick!(@required cells self [<$f:lower_camel>] $f $conv [$($has)?]);)*
+                    $(cells.push(stringify!([<$flag:lower_camel>]), Some(Bool(($lo..=$hi).contains(&self.$field))));)*
+                    $(ts_tick!(@optional cells self [<$f:lower_camel>] $f $conv [$($has)?]);)*
+                    $(
+                        let contract = self.has_contract_id();
+                        cells.push(stringify!($exp), contract.then_some(Number(f64::from(self.$exp))));
+                        cells.push(stringify!($strike), contract.then_some(Number(self.$strike)));
+                        cells.push(stringify!($right), (self.$right != '\0').then(|| Text(self.$right.to_string())));
+                    )?
+                    $(
+                        let epoch_ms = thetadatadx::time::date_ms_to_epoch_ms(self.$date, self.$ms);
+                        cells.push(stringify!([<$acc:lower_camel>]), epoch_ms.map(|ms| Int64(i64n(ms))));
+                    )*
+                    cells
+                }
             }
 
             /// The core rows the JavaScript objects describe, shared by the
@@ -222,16 +230,28 @@ macro_rules! ts_tick {
         }
     };
 
-    // Core row to JavaScript object.
-    (@to_js i32 $t:tt $f:ident []) => { f64::from($t.$f) };
-    (@to_js i64 $t:tt $f:ident []) => { BigInt::from($t.$f) };
-    (@to_js copy $t:tt $f:ident []) => { $t.$f };
-    (@to_js string $t:tt $f:ident []) => { $t.$f.clone() };
-    (@to_js right $t:tt $f:ident []) => { if $t.$f == '\0' { String::new() } else { $t.$f.to_string() } };
-    (@to_js status $t:tt $f:ident []) => { $t.$f.as_str().to_string() };
-    (@to_js optional $t:tt $f:ident [$has:ident]) => { if $t.$has { Some(f64::from($t.$f)) } else { None } };
-    (@to_js optional_float $t:tt $f:ident [$has:ident]) => { $t.$has.then_some($t.$f) };
-    (@to_js vol_source $t:tt $f:ident [$has:ident]) => { $t.$has.then(|| $t.$f.as_str().to_string()) };
+    // One column of a row object, whose required keys come before the
+    // nullable ones.
+    (@required $cells:ident $t:tt $key:ident $f:ident $conv:ident []) => {
+        $cells.push(stringify!($key), Some(ts_tick!(@to_js $conv $t $f)))
+    };
+    (@optional $cells:ident $t:tt $key:ident $f:ident $conv:ident [$has:ident]) => {
+        $cells.push(stringify!($key), $t.$has.then(|| ts_tick!(@to_js $conv $t $f)))
+    };
+    (@required $($nullable:tt)*) => {};
+    (@optional $($required:tt)*) => {};
+
+    // Core value to JavaScript value.
+    (@to_js i32 $t:tt $f:ident) => { Number(f64::from($t.$f)) };
+    (@to_js i64 $t:tt $f:ident) => { Int64(i64n($t.$f)) };
+    (@to_js copy $t:tt $f:ident) => { Number($t.$f) };
+    (@to_js bool $t:tt $f:ident) => { Bool($t.$f) };
+    (@to_js string $t:tt $f:ident) => { Text($t.$f.clone()) };
+    (@to_js right $t:tt $f:ident) => { Text(if $t.$f == '\0' { String::new() } else { $t.$f.to_string() }) };
+    (@to_js status $t:tt $f:ident) => { Text($t.$f.as_str().to_string()) };
+    (@to_js optional $t:tt $f:ident) => { Number(f64::from($t.$f)) };
+    (@to_js optional_float $t:tt $f:ident) => { Number($t.$f) };
+    (@to_js vol_source $t:tt $f:ident) => { Text($t.$f.as_str().to_string()) };
 
     // JavaScript object to core row, rejecting a value the core type cannot
     // hold. An absent nullable value returns as the column's zero beside a
@@ -239,6 +259,7 @@ macro_rules! ts_tick {
     (@from_js i32 $r:tt $f:ident) => { number_to_i32(stringify!($f), $r.$f)? };
     (@from_js i64 $r:tt $f:ident) => { bigint_to_i64(stringify!($f), &$r.$f)? };
     (@from_js copy $r:tt $f:ident) => { $r.$f };
+    (@from_js bool $r:tt $f:ident) => { $r.$f };
     (@from_js string $r:tt $f:ident) => { $r.$f };
     (@from_js right $r:tt $f:ident) => {
         match $r.$f.as_str() {
@@ -278,6 +299,65 @@ macro_rules! ts_tick {
 }
 
 thetadatadx::__ticks! { ts_ticks {} }
+
+/// A core row that crosses to JavaScript as an object.
+pub(crate) trait Row {
+    fn cells(&self) -> Cells;
+}
+
+/// The keys one row object carries, in its order, and their values.
+#[derive(Default)]
+pub(crate) struct Cells {
+    pub(crate) keys: Vec<&'static str>,
+    pub(crate) values: Vec<Either4<f64, i64n, bool, String>>,
+}
+
+impl Cells {
+    fn push(&mut self, key: &'static str, value: Option<Either4<f64, i64n, bool, String>>) {
+        if let Some(value) = value {
+            self.keys.push(key);
+            self.values.push(value);
+        }
+    }
+}
+
+impl JsValuesTupleIntoVec for Cells {
+    fn into_vec(self, env: sys::napi_env) -> napi::Result<Vec<sys::napi_value>> {
+        // SAFETY: `Function::call` passes the live environment it calls into.
+        let to_js = |value| unsafe { ToNapiValue::to_napi_value(env, value) };
+        self.values.into_iter().map(to_js).collect()
+    }
+}
+
+/// The core rows of a response, which JavaScript receives as an array of
+/// their row objects.
+pub struct Rows<T>(pub(crate) Vec<T>);
+
+impl<T: Row> ToNapiValue for Rows<T> {
+    unsafe fn to_napi_value(env: sys::napi_env, rows: Self) -> napi::Result<sys::napi_value> {
+        let env = Env::from_raw(env);
+        let array = env.create_array(rows.0.len() as u32)?;
+        // Setting a property through Node-API costs far more than making its
+        // value, so a function builds the whole object from the values in one
+        // call. There is one function per set of keys the rows carry.
+        let mut makers: Vec<(Vec<&str>, Function<Cells, Unknown>)> = Vec::new();
+        for (i, row) in (0..).zip(&rows.0) {
+            let cells = row.cells();
+            let known = makers.iter().position(|(keys, _)| *keys == cells.keys);
+            let at = known.unwrap_or(makers.len());
+            if known.is_none() {
+                let keys = cells.keys.join(",");
+                let maker = env.run_script(format!("({keys})=>({{{keys}}})"))?;
+                makers.push((cells.keys.clone(), maker));
+            }
+            let scope = HandleScope::create(&env)?;
+            // SAFETY: only the row's values and object are made in the scope,
+            // and nothing refers to them once the array holds the object.
+            unsafe { scope.close(array, |mut array| array.set(i, makers[at].1.call(cells)?)) }?;
+        }
+        Ok(array.raw())
+    }
+}
 
 /// Decode an `i64` from a JS `bigint` Arrow column, rejecting a magnitude that
 /// does not fit `i64` rather than truncating its wrapped low bits.

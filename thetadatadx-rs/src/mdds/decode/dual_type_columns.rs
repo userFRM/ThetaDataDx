@@ -116,6 +116,17 @@ impl DecodeRow for OptionContract {
 // Reason: date parsing with known-safe integer ranges.
 #[allow(clippy::cast_possible_truncation, clippy::missing_panics_doc)]
 pub(crate) fn parse_iso_date(s: &str) -> Result<i32, DecodeError> {
+    // `YYYY-MM-DD` arrives on every option row, so it is read before the
+    // integer parse it always fails.
+    if let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = s.as_bytes() {
+        let digits = [y1, y2, y3, y4, m1, m2, d1, d2];
+        if digits.iter().all(u8::is_ascii_digit) {
+            let date = digits.iter().fold(0, |n, d| n * 10 + i32::from(d - b'0'));
+            if crate::tdbe::time::is_valid_yyyymmdd(date) {
+                return Ok(date);
+            }
+        }
+    }
     if let Ok(n) = s.parse::<i32>() {
         if crate::tdbe::time::is_valid_yyyymmdd(n) {
             return Ok(n);

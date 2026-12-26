@@ -109,7 +109,8 @@ pub struct MarketDataClient {
     /// response (see `effective_pool_size`). The server enforces the
     /// account's real concurrent-request allowance; a client that fires
     /// past it sees `ResourceExhausted`, which the retry shell backs off
-    /// and replays.
+    /// and replays. While the pool is opening, it holds a permit per open
+    /// channel.
     pub(crate) request_semaphore: Arc<tokio::sync::Semaphore>,
     /// Per-asset subscription tiers captured from the Nexus auth response.
     /// `None` for asset classes the auth response omits or for unknown
@@ -126,8 +127,16 @@ pub struct MarketDataClient {
 impl MarketDataClient {
     /// Connect to `ThetaData` servers directly (no JVM terminal needed).
     ///
+    /// Two steps run at the same time:
+    ///
     /// 1. Authenticates against the Nexus HTTP API to obtain a session UUID.
     /// 2. Opens a gRPC channel (TLS) to the MDDS server.
+    ///
+    /// The client is ready as soon as both are done; a failed login is
+    /// reported without waiting for the channel. The other channels of the
+    /// client's pool, one per concurrent request, open in the background, and
+    /// the client runs as many requests at once as channels are open. One
+    /// that cannot be opened does not fail the connect and is tried again.
     ///
     /// The FPSS (real-time streaming) connection is not established here;
     /// this constructor covers only the MDDS market-data-data channel.
@@ -145,7 +154,7 @@ impl MarketDataClient {
         // re-check at `StreamingClient::connect`. Idempotent when the caller
         // already validated.
         let config = config.validate()?;
-        // Step 1: Authenticate against Nexus API using the configured URL
+        // Authenticate against Nexus API using the configured URL
         // (env-var / builder overridable). `config.auth.nexus_url` already
         // reflects that precedence via `DirectConfig::production()`.
         //
@@ -157,12 +166,28 @@ impl MarketDataClient {
         tracing::trace!(nexus_url = %config.auth.nexus_url, "Nexus auth URL");
         // Auth is driven by the market-data (MDDS) environment only; the
         // streaming environment never affects the auth marker.
-        let auth_resp = auth::authenticate_at(
+        let login = auth::authenticate_at(
             &config.auth.nexus_url,
             creds,
             config.market_data_environment,
-        )
-        .await?;
+        );
+        tracing::debug!(
+            host = %config.market_data.host,
+            port = config.market_data.port,
+            tls = config.market_data.tls,
+            "connecting to MDDS"
+        );
+        let dial = open_first_channel(&config);
+        // The dial needs nothing from the login, so neither waits for the
+        // other. The login's error comes first and drops a dial still in
+        // progress; the dial's error waits for the login to succeed.
+        let (auth_resp, first_channel) = {
+            tokio::pin!(login, dial);
+            tokio::select! {
+                auth_resp = &mut login => (auth_resp?, dial.await),
+                first_channel = &mut dial => (login.await?, first_channel),
+            }
+        };
         let session_uuid = auth_resp.session_id.clone();
 
         tracing::debug!(
@@ -170,33 +195,19 @@ impl MarketDataClient {
             "session established (session_id redacted)"
         );
 
-        // Step 2: Open the gRPC channel pool to MDDS.
-        let host = config.market_data.host.clone();
-        let port = config.market_data.port;
-        tracing::debug!(host = %host, port, tls = config.market_data.tls, "connecting to MDDS");
-
         let pool_size = effective_pool_size(&config, &auth_resp);
+        // The request semaphore must match the open channels, so an
+        // in-flight RPC can never claim a permit before there's a channel
+        // free to carry it: one now, and one more with every channel that
+        // joins the pool, up to `pool_size`.
+        let request_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
         let channels =
-            open_channel_pool(&host, port, config.market_data.tls, pool_size, &config).await?;
-        tracing::info!(
-            pool_size,
-            "MDDS channel pool connected ({} h2 connections)",
-            pool_size
-        );
+            ChannelPool::open_from(first_channel?, pool_size, Arc::clone(&request_semaphore));
+        tracing::info!(pool_size, "MDDS channel pool ready (1 h2 connection open)");
 
         let mut query_parameters = HashMap::new();
         // QueryInfo always includes `"client": "terminal"`.
         query_parameters.insert("client".to_string(), "terminal".to_string());
-
-        // The request semaphore must match the resolved channel pool
-        // size so the (N+1)-th in-flight RPC can never claim a permit
-        // before there's a channel free to carry it. `pool_size`
-        // already reflects the override-or-tier-default resolution from
-        // `effective_pool_size`; reusing it keeps the semaphore and the
-        // channel count strictly coupled.
-        let request_semaphore = Arc::new(tokio::sync::Semaphore::new(pool_size));
-
-        tracing::debug!(pool_size, "request semaphore initialized");
 
         let stock_tier = auth_resp
             .user
@@ -337,7 +348,9 @@ impl MarketDataClient {
     /// non-blocking: a free permit (the pool has headroom, e.g.
     /// `shard_concurrency` below the pool size) is taken and the call
     /// proceeds as normal; an exhausted pool fails fast with
-    /// [`Error::HandlerReentrancy`] instead of deadlocking the stream.
+    /// [`Error::HandlerReentrancy`] instead of deadlocking the stream. A
+    /// pool still opening its channels is about to add permits, so there
+    /// the call waits until it is open, for as long as one channel may take.
     /// Outside a handler this is the plain semaphore wait.
     pub(crate) async fn acquire_request_permit(
         &self,
@@ -345,6 +358,19 @@ impl MarketDataClient {
         if self.in_delivery_handler() {
             return match self.request_semaphore.try_acquire() {
                 Ok(permit) => Ok(permit),
+                Err(tokio::sync::TryAcquireError::NoPermits) if self.channels.is_opening() => {
+                    let limit = Duration::from_secs(self.config.market_data.connect_timeout_secs);
+                    let opened = async {
+                        while self.channels.is_opening() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        Ok(permit) = self.request_semaphore.acquire() => Ok(permit),
+                        _ = tokio::time::timeout(limit, opened) => Err(Error::HandlerReentrancy),
+                    }
+                }
                 Err(tokio::sync::TryAcquireError::NoPermits) => Err(Error::HandlerReentrancy),
                 Err(tokio::sync::TryAcquireError::Closed) => {
                     Err(Error::config_internal("request semaphore closed"))
@@ -488,20 +514,17 @@ fn effective_pool_size(
     }
 }
 
-/// Open `pool_size` independent gRPC channels and wrap them in a
-/// [`ChannelPool`]. Channels are opened sequentially so a transient
-/// failure on the first call fails the whole pool fast rather than
-/// leaving a half-built pool behind.
+/// Open the first gRPC channel of the pool. The pool copies its settings
+/// to the channels it opens in the background
+/// ([`ChannelPool::open_from`]), so an unreachable server fails here.
 ///
-/// Each open takes a slot in the process-wide connection budget
-/// ([`crate::connect_budget`]), so a pool large enough to trip the
-/// vendor's per-address connection rate opens over a second or so
-/// instead of all at once. `connect_timeout` bounds each dial from
+/// The open takes a slot in the process-wide connection budget
+/// ([`crate::connect_budget`]). `connect_timeout` bounds each dial from
 /// inside the channel, covering the TCP connect, the TLS handshake and
 /// the HTTP/2 session establishment; waiting for the budget is not part
 /// of that bound, since queueing is not a connect failure.
 ///
-/// Each channel is built with `config.market_data.max_message_size` so the
+/// The channel is built with `config.market_data.max_message_size` so the
 /// configured per-frame ceiling propagates to every RPC dispatched on
 /// the pool — oversized response frames are rejected by the decode
 /// layer rather than buffered past the configured bound.
@@ -511,13 +534,9 @@ fn effective_pool_size(
 /// chunk on its producing connection and avoiding cross-thread
 /// hand-off at every production-reachable concurrency, including
 /// multi-chunk fan-in.
-async fn open_channel_pool(
-    host: &str,
-    port: u16,
-    tls: bool,
-    pool_size: usize,
-    config: &DirectConfig,
-) -> Result<ChannelPool, Error> {
+async fn open_first_channel(config: &DirectConfig) -> Result<Channel, Error> {
+    let host = &config.market_data.host;
+    let port = config.market_data.port;
     let connect_timeout = Duration::from_secs(config.market_data.connect_timeout_secs);
     let max_message_size = config.market_data.max_message_size;
     // HTTP/2 session tuning from the operator's config: flow-control
@@ -542,53 +561,37 @@ async fn open_channel_pool(
         keepalive_interval: Duration::from_secs(config.market_data.keepalive_secs.max(1)),
         keepalive_timeout: Duration::from_secs(config.market_data.keepalive_timeout_secs.max(1)),
     };
-    // `rustls::ClientConfig` is designed for `Arc` sharing across
-    // connections — the root store + ALPN list are immutable after
-    // construction. Build once and clone the `Arc` into every
-    // channel in the pool rather than rebuilding the webpki roots
-    // and the cipher-suite tables on each iteration.
-    let tls_config = if tls {
-        Some(build_rustls_config()?)
+    if config.market_data.tls {
+        Channel::connect_tls_tuned(
+            host,
+            port,
+            build_rustls_config()?,
+            max_message_size,
+            tuning,
+            connect_timeout,
+        )
+        .await
     } else {
-        None
-    };
-    let mut channels = Vec::with_capacity(pool_size);
-    for idx in 0..pool_size {
-        let channel = if let Some(tls_config) = tls_config.as_ref() {
-            Channel::connect_tls_tuned(
-                host,
-                port,
-                tls_config.clone(),
-                max_message_size,
-                tuning,
-                connect_timeout,
-            )
-            .await
-        } else {
-            Channel::connect_h2c_tuned(host, port, max_message_size, tuning, connect_timeout).await
-        }
-        .map_err(|e| {
-            // Route through the canonical `From<ChannelError> for Error`
-            // so every transport-fault category (TCP / TLS /
-            // InvalidServerName / H2Handshake / H2Stream /
-            // ConnectionClosed) maps to the right `TransportErrorKind`
-            // without a local duplicate match. Preserve the
-            // channel-index hint by re-wrapping the `Transport`-shaped
-            // output's message — other variants (Timeout / Grpc) keep
-            // their original shape so retry classifiers downstream
-            // still dispatch correctly. SSOT for the kind-map lives in
-            // `error::From<ChannelError> for Error`.
-            match Error::from(e) {
-                Error::Transport { kind, message } => Error::Transport {
-                    kind,
-                    message: format!("channel {idx}: {message}"),
-                },
-                other => other,
-            }
-        })?;
-        channels.push(channel);
+        Channel::connect_h2c_tuned(host, port, max_message_size, tuning, connect_timeout).await
     }
-    Ok(ChannelPool::from_channels(channels))
+    .map_err(|e| {
+        // Route through the canonical `From<ChannelError> for Error`
+        // so every transport-fault category (TCP / TLS /
+        // InvalidServerName / H2Handshake / H2Stream /
+        // ConnectionClosed) maps to the right `TransportErrorKind`
+        // without a local duplicate match. Name the channel by
+        // re-wrapping the `Transport`-shaped output's message — other
+        // variants (Timeout / Grpc) keep their original shape so retry
+        // classifiers downstream still dispatch correctly. SSOT for the
+        // kind-map lives in `error::From<ChannelError> for Error`.
+        match Error::from(e) {
+            Error::Transport { kind, message } => Error::Transport {
+                kind,
+                message: format!("channel 0: {message}"),
+            },
+            other => other,
+        }
+    })
 }
 
 /// Build a `rustls::ClientConfig` with webpki roots and `h2` advertised
@@ -739,7 +742,7 @@ mod pool_size_tests {
 
 #[cfg(test)]
 mod connect_timeout_tests {
-    use super::open_channel_pool;
+    use super::open_first_channel;
     use crate::config::DirectConfig;
     use crate::error::{Error, TransportErrorKind};
 
@@ -781,8 +784,10 @@ mod connect_timeout_tests {
         // peer's first flight rather than resolving optimistically.
         config.market_data.connect_timeout_secs = 1;
         config.market_data.tls = true;
+        config.market_data.host = addr.ip().to_string();
+        config.market_data.port = addr.port();
 
-        let result = open_channel_pool(&addr.ip().to_string(), addr.port(), true, 1, &config).await;
+        let result = open_first_channel(&config).await;
 
         accept.abort();
 

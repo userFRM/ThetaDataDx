@@ -1,8 +1,7 @@
 //! `ResponseData` decompression and `DataTable` decode.
 //!
-//! Recycles a thread-local zstd decompressor and output buffer so repeated
-//! decompressions of similar-sized payloads avoid allocator pressure on the
-//! working buffer.
+//! Recycles a thread-local zstd decompressor, so a chunk does not pay for a
+//! fresh decompressor context.
 //!
 //! # `max_message_size` ceiling
 //!
@@ -12,8 +11,8 @@
 //! `ResponseData.original_size = i32::MAX` cannot trigger a 2 GiB
 //! allocation: an `original_size` that exceeds the ceiling fails the
 //! decode with [`Error::Decompress`]
-//! (`DecompressErrorKind::MessageTooLarge`) before any `Vec::resize`
-//! runs. Callers that don't have a ceiling (offline test fixtures)
+//! (`DecompressErrorKind::MessageTooLarge`) before the output is
+//! allocated. Callers that don't have a ceiling (offline test fixtures)
 //! call the variants without `_with_max`, which apply the default
 //! ceiling; production paths route through the `_with_max` variants.
 
@@ -30,24 +29,13 @@ use crate::proto;
 pub(crate) const DEFAULT_MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 
 thread_local! {
-    /// Reusable zstd decompressor **and** output buffer — avoids allocating both
-    /// a fresh decompressor context and a fresh `Vec<u8>` on every call.
-    ///
-    /// The decompressor context (~128 KB of zstd internal state) is recycled, and
-    /// the output buffer retains its capacity across calls so that repeated
-    /// decompressions of similar-sized payloads hit no allocator at all.
-    ///
-    /// We use `decompress_to_buffer` which writes into the pre-existing Vec
-    /// without reallocating when capacity is sufficient. The final `.clone()`
-    /// is necessary since we return ownership, but the internal buffer capacity
-    /// persists across calls — the key win is avoiding repeated alloc/dealloc
-    /// cycles for the working buffer.
-    static ZSTD_STATE: RefCell<(zstd::bulk::Decompressor<'static>, Vec<u8>)> = RefCell::new((
+    /// Reusable zstd decompressor: its context (~128 KB of zstd internal
+    /// state) is recycled across calls.
+    static ZSTD_DECOMPRESSOR: RefCell<zstd::bulk::Decompressor<'static>> = RefCell::new(
         // Infallible in practice: zstd decompressor creation only fails on OOM.
         // thread_local! does not support Result, so unwrap is intentional here.
         zstd::bulk::Decompressor::new().expect("zstd decompressor creation failed (possible OOM)"),
-        Vec::with_capacity(1024 * 1024), // 1 MB initial capacity
-    ));
+    );
 }
 
 /// Decompress a `ResponseData` payload using the default ceiling.
@@ -76,7 +64,7 @@ pub fn decompress_response(response: &mut proto::ResponseData) -> Result<Vec<u8>
 /// Decompress a `ResponseData` payload with a `max_message_size` ceiling.
 ///
 /// The peer-advertised `ResponseData.original_size` is checked against
-/// `max_message_size` BEFORE any `Vec::resize` runs so a hostile peer
+/// `max_message_size` BEFORE the output is allocated so a hostile peer
 /// (`original_size = i32::MAX`, ≈ 2 GiB) cannot trigger a runaway
 /// allocation; the function returns `MessageTooLarge` first.
 ///
@@ -92,8 +80,8 @@ pub fn decompress_response(response: &mut proto::ResponseData) -> Result<Vec<u8>
 /// On the identity (`CompressionAlgo::None`) path the payload `Vec`
 /// is moved out of `response.compressed_data` via `mem::take` — the
 /// `&mut` borrow allows the move and the caller observes an empty
-/// inner `Vec` after the call. The zstd path uses a thread-local
-/// working buffer for the decompressed bytes.
+/// inner `Vec` after the call. On the zstd path a frame that holds more
+/// than `original_size` bytes is refused.
 ///
 /// # Errors
 ///
@@ -135,7 +123,7 @@ pub fn decompress_response_with_max(
             Ok(std::mem::take(&mut response.compressed_data))
         }
         Ok(proto::CompressionAlgo::Zstd) => {
-            // Reject hostile `original_size` BEFORE `Vec::resize`. The
+            // Reject hostile `original_size` BEFORE allocating. The
             // protobuf wire field is `i32`; negative values fold to
             // `usize::MAX` via `try_from`, which also exceeds any
             // sane ceiling. A hostile peer's maximum is `i32::MAX`
@@ -147,15 +135,10 @@ pub fn decompress_response_with_max(
                     max_message_size,
                 ));
             }
-            ZSTD_STATE.with(|cell| {
-                let (ref mut dec, ref mut buf) = *cell.borrow_mut();
-                buf.clear();
-                buf.resize(original_size, 0);
-                let n = dec
-                    .decompress_to_buffer(&response.compressed_data, buf)
-                    .map_err(|e| Error::decompress_zstd(e.to_string()))?;
-                buf.truncate(n);
-                Ok(buf.clone())
+            ZSTD_DECOMPRESSOR.with(|dec| {
+                dec.borrow_mut()
+                    .decompress(&response.compressed_data, original_size)
+                    .map_err(|e| Error::decompress_zstd(e.to_string()))
             })
         }
         _ => Err(Error::decompress_unknown_algorithm(algo_raw)),

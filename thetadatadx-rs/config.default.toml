@@ -78,10 +78,8 @@ connect_timeout = 2000
 read_timeout = 10000
 
 # Client outbound ping interval (ms). Matches the terminal's pinger (a fixed
-# 100 ms period after a 2 s warm-up). The ping also flushes queued outbound
-# control frames, so this interval bounds subscribe / unsubscribe latency.
-# Reverse-direction liveness is the inbound frame stream, which read_timeout
-# guards.
+# 100 ms period after a 2 s warm-up). Reverse-direction liveness is the
+# inbound frame stream, which read_timeout guards.
 ping_interval = 100
 
 # Initial reconnect wait after an involuntary disconnect (ms). The auto-

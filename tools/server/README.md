@@ -50,7 +50,7 @@ The server starts:
 | `--email` | | ThetaData email (or set `THETADATA_EMAIL` + `THETADATA_PASSWORD`, or use `--creds`) |
 | `--password` | | ThetaData password (or set `THETADATA_EMAIL` + `THETADATA_PASSWORD`, or use `--creds`) |
 | `--creds` | `creds.txt` | Path to credentials file (email line 1, password line 2) |
-| `--config` | | Path to a TOML config file in the SDK's format (see `thetadatadx-rs/config.default.toml`). The file's values are used as written, except `bulk_fetch`: the server sends each request upstream once, as the terminal does, so the rows come back in the terminal's order. Without it, the server uses production settings with one change suited to a long-running local process: the stream backs off when idle (`wait_mode = "backoff"`) instead of holding a core. |
+| `--config` | | Path to a TOML config file in the SDK's format (see `thetadatadx-rs/config.default.toml`). The file's values are used as written, except `bulk_fetch`: the server sends each request upstream once, as the terminal does, so the rows come back in the terminal's order. Without it, the server uses production settings suited to a long-running local process: the stream sleeps 0.2 ms whenever no event is waiting (`wait_mode = "park"`, `park_interval_us = 200`) instead of holding a core. |
 | `--market-data-region` | `production` | Market-data region: `production` or `stage` |
 | `--streaming-region` | `production` | Streaming region: `production` or `dev` |
 | `--http-port` | `25503` | HTTP REST API port |

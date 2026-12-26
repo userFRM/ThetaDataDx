@@ -24,8 +24,11 @@
 //! same `Arc<Channel>` handle the picker returned remains valid.
 
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use super::channel::{Channel, InFlightToken};
 
@@ -35,8 +38,13 @@ pub struct ChannelPool {
     inner: Arc<PoolInner>,
 }
 
+/// Pause after a failed dial of a pool that is still opening its channels.
+/// The vendor blocks an address that connects too often, for up to an hour.
+const REOPEN_PAUSE: Duration = Duration::from_secs(30);
+
 struct PoolInner {
-    channels: Vec<Arc<Channel>>,
+    /// A slot per channel, filled in order as the channels connect.
+    channels: Vec<OnceLock<Arc<Channel>>>,
     /// Round-robin cursor for tie-breaking. Wraps at `usize::MAX` —
     /// the modulo by `channels.len()` makes the wraparound transparent
     /// to callers.
@@ -50,6 +58,53 @@ struct PoolInner {
     cursor: AtomicUsize,
 }
 
+impl PoolInner {
+    /// Number of channels that have joined the pool.
+    fn opened(&self) -> usize {
+        self.channels
+            .partition_point(|channel| channel.get().is_some())
+    }
+
+    /// Channel `idx`, which must be below [`Self::opened`].
+    fn channel(&self, idx: usize) -> &Arc<Channel> {
+        self.channels[idx].get().expect("the channel has joined")
+    }
+}
+
+/// The channels of a pool still to be opened.
+struct Opening {
+    pool: Weak<PoolInner>,
+    requests: Arc<Semaphore>,
+}
+
+impl Opening {
+    /// The next channel to open, or `None` when all have joined the pool or
+    /// the pool is gone.
+    fn next_channel(&self) -> Option<Channel> {
+        let pool = self.pool.upgrade()?;
+        (pool.opened() < pool.channels.len()).then(|| pool.channel(0).sibling())
+    }
+
+    /// Let `channel` into the pool, with a request permit of its own.
+    fn join(&self, channel: Channel) {
+        if let Some(pool) = self.pool.upgrade() {
+            pool.channels[pool.opened()].get_or_init(|| Arc::new(channel));
+            self.requests.add_permits(1);
+        }
+    }
+}
+
+impl Drop for Opening {
+    /// The runtime the client was connected on has ended with channels still
+    /// to open. They join unconnected, and each dials with its first request
+    /// on the runtime that makes it, like one whose connection has ended.
+    fn drop(&mut self) {
+        while let Some(channel) = self.next_channel() {
+            self.join(channel);
+        }
+    }
+}
+
 impl ChannelPool {
     /// Wrap a caller-supplied set of channels in a pool.
     ///
@@ -58,17 +113,54 @@ impl ChannelPool {
     /// Panics if `channels` is empty. A pool must have at least one
     /// member; an empty pool has no semantics that would make
     /// `next()` succeed.
+    #[cfg(any(test, feature = "__test-helpers"))]
     #[must_use]
     pub fn from_channels(channels: Vec<Channel>) -> Self {
         assert!(
             !channels.is_empty(),
             "ChannelPool must hold at least one Channel"
         );
-        let channels: Vec<Arc<Channel>> = channels.into_iter().map(Arc::new).collect();
+        let channels: Vec<_> = channels
+            .into_iter()
+            .map(|channel| OnceLock::from(Arc::new(channel)))
+            .collect();
         let cursor = seeded_cursor(channels.len());
         Self {
             inner: Arc::new(PoolInner { channels, cursor }),
         }
+    }
+
+    /// Pool of `size` channels to the server `first` is connected to.
+    ///
+    /// The others are opened one after another on a task of their own. Each
+    /// joins the pool once it is connected and adds a permit to `requests`,
+    /// so there is a channel for every request let through and none of them
+    /// waits for a dial. The task holds the pool weakly and ends with it.
+    pub(crate) fn open_from(first: Channel, size: usize, requests: Arc<Semaphore>) -> Self {
+        let mut channels = vec![OnceLock::from(Arc::new(first))];
+        channels.resize_with(size, OnceLock::new);
+        let cursor = seeded_cursor(size);
+        let inner = Arc::new(PoolInner { channels, cursor });
+        let opening = Opening {
+            pool: Arc::downgrade(&inner),
+            requests,
+        };
+        tokio::spawn(async move {
+            while let Some(channel) = opening.next_channel() {
+                if let Err(e) = channel.open().await {
+                    tracing::warn!(error = %e, size, "opening a market-data channel failed, will retry");
+                    tokio::time::sleep(REOPEN_PAUSE).await;
+                    continue;
+                }
+                opening.join(channel);
+            }
+        });
+        Self { inner }
+    }
+
+    /// Whether some channels of the pool are still to be opened.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.inner.opened() < self.size()
     }
 
     /// Number of channels in the pool. The pool is sized at connect time
@@ -110,7 +202,7 @@ impl ChannelPool {
     #[doc(hidden)]
     #[must_use]
     pub fn member_for_test(&self, idx: usize) -> &Arc<Channel> {
-        &self.inner.channels[idx]
+        self.inner.channel(idx)
     }
 
     /// Pick the next channel for an outbound RPC.
@@ -152,12 +244,12 @@ impl ChannelPool {
     /// pick is a load-balancing hint, not a correctness barrier,
     /// so a slightly stale read is acceptable.
     pub fn next(&self) -> ChannelLease<'_> {
-        let len = self.inner.channels.len();
+        let len = self.inner.opened();
         let cursor = self.inner.cursor.fetch_add(1, Ordering::Relaxed);
         // Single-member pool: skip the load-balancing scan; the one
         // channel is the only choice regardless of saturation.
         if len == 1 {
-            let channel = &self.inner.channels[0];
+            let channel = self.inner.channel(0);
             let token = channel.reserve_in_flight();
             return ChannelLease {
                 channel,
@@ -169,16 +261,16 @@ impl ChannelPool {
         const PICK_RETRY: usize = 4;
         for _ in 0..PICK_RETRY {
             let mut best_idx: usize = cursor % len;
-            let mut best_count: usize = self.inner.channels[best_idx].in_flight_count();
+            let mut best_count: usize = self.inner.channel(best_idx).in_flight_count();
             for offset in 1..len {
                 let idx = (cursor.wrapping_add(offset)) % len;
-                let count = self.inner.channels[idx].in_flight_count();
+                let count = self.inner.channel(idx).in_flight_count();
                 if count < best_count {
                     best_idx = idx;
                     best_count = count;
                 }
             }
-            let channel = &self.inner.channels[best_idx];
+            let channel = self.inner.channel(best_idx);
             match channel.try_reserve_in_flight(best_count) {
                 Ok(token) => {
                     return ChannelLease {
@@ -199,7 +291,7 @@ impl ChannelPool {
         // hint, not a correctness barrier, so accepting a sub-
         // optimal pick beats spinning.
         let idx = cursor % len;
-        let channel = &self.inner.channels[idx];
+        let channel = self.inner.channel(idx);
         ChannelLease {
             channel,
             _token: channel.reserve_in_flight(),

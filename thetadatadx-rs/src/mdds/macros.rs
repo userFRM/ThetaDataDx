@@ -9,7 +9,7 @@
 //! ## Per-call deadlines
 //!
 //! Every generated builder exposes [`with_deadline(Duration)`](#with_deadline)
-//! which wraps the in-flight gRPC call (`<grpc>` + `collect_stream`) in
+//! which wraps the in-flight gRPC call, from the request to the last row, in
 //! [`tokio::time::timeout`]. On expiry the future is dropped: the local
 //! `_permit` releases the request-semaphore slot, the tonic `Streaming` is
 //! dropped (RST_STREAM on the underlying H2 stream), and the call returns
@@ -949,12 +949,11 @@ macro_rules! parsed_endpoint {
             /// Stream the response chunk by chunk through `handler`, never
             /// materializing the whole result.
             ///
-            /// The buffered `.await` path holds three live copies (h2
-            /// frames, the concatenated proto payload, and the decoded
-            /// rows) plus a `Vec::push` doubling transient. `.stream()`
-            /// decodes one chunk at a time, hands it to `handler`, then
-            /// drops it before the next is fetched, so peak memory stays
-            /// bounded whatever the size of the response.
+            /// The buffered `.await` path keeps every row of the response
+            /// in memory until it returns. `.stream()` decodes one chunk at
+            /// a time, hands it to `handler`, then drops it before the next
+            /// is fetched, so peak memory stays bounded whatever the size
+            /// of the response.
             ///
             /// # The chunk
             ///

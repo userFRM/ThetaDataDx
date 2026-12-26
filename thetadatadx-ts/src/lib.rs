@@ -749,11 +749,11 @@ thetadatadx::__enums! { ts_string_enums {} }
 
 // ── Tick row objects, expanded from the core tick table ──
 //
-// `#[napi(object)]` structs for every tick type plus `{tick}_to_class_vec`
-// factories and the Arrow IPC functions. These back every market-data
-// endpoint return so `index.d.ts` surfaces concrete `Tick[]` types instead of
-// `any`. `BigInt` carries their 64-bit fields and those of the streaming event
-// classes below.
+// `#[napi(object)]` structs for every tick type, which the Arrow IPC functions
+// read, and the conversion of the core rows to the same objects. These back
+// every market-data endpoint return so `index.d.ts` surfaces concrete `Tick[]`
+// types instead of `any`. `BigInt` carries their 64-bit fields and those of
+// the streaming event classes below.
 
 use napi::bindgen_prelude::BigInt;
 
@@ -2206,13 +2206,24 @@ mod coded_field_tests {
 
     use std::sync::Arc;
 
+    use napi::bindgen_prelude::Either4;
     use thetadatadx::config::ReconnectPolicy;
     use thetadatadx::fpss::protocol::Contract;
     use thetadatadx::fpss::{StreamData, StreamEvent};
     use thetadatadx::{CalendarStatus, ImpliedVolSource, SecType};
 
     use crate::stream_events::BufferedEvent;
-    use crate::{Config, buffered_event_to_typed, fpss_event_to_buffered, ticks};
+    use crate::ticks::Row;
+    use crate::{Config, buffered_event_to_typed, fpss_event_to_buffered};
+
+    fn row_text(row: &impl Row, key: &str) -> String {
+        let cells = row.cells();
+        let at = cells.keys.iter().position(|name| *name == key).unwrap();
+        match &cells.values[at] {
+            Either4::D(text) => text.clone(),
+            _ => panic!("{key} is not a string"),
+        }
+    }
 
     /// TypeScript's name for `code`, read from the object that carries it. A
     /// config setting is a name in TypeScript, so it is set by the core's
@@ -2276,8 +2287,7 @@ mod coded_field_tests {
                     strike: 0.0,
                     right: 'C',
                 };
-                let rows = ticks::greeks_third_order_ticks_to_class_vec(&[row]);
-                rows[0].implied_vol_source.clone().unwrap()
+                row_text(&row, "impliedVolSource")
             }
             "calendar_status" => {
                 let row = thetadatadx::CalendarDay {
@@ -2286,7 +2296,7 @@ mod coded_field_tests {
                     close_time: 0,
                     status: CalendarStatus::from_code(code).unwrap(),
                 };
-                ticks::calendar_days_to_class_vec(&[row])[0].status.clone()
+                row_text(&row, "status")
             }
             "wait_mode" => {
                 let config = config();

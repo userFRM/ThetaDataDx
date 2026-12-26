@@ -360,11 +360,9 @@ pub fn write_raw_frame<W: Write>(
 
 /// Write a frame from raw parts without flushing.
 ///
-/// Use this when batching multiple writes. Caller is responsible for
-/// flushing at the appropriate time (e.g., after PING frames only).
-///
-/// Flushes only on ping frames, letting `BufWriter` batch other writes
-/// for better throughput.
+/// Use this to gather several frames in a buffer; the caller sends and flushes
+/// the buffer once the last of them is in. The TLS stream itself buffers
+/// nothing: every write to it is a record and a send of its own.
 /// # Errors
 ///
 /// Returns an error on network, authentication, or parsing failure.
