@@ -8448,7 +8448,7 @@ export declare const enum RequestType {
   Ohlc = 'ohlc',
 }
 
-/** Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; delta decode state should be cleared on receipt. */
+/** Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; contracts and their prices go on as they were. */
 export interface Restart {
 
 }

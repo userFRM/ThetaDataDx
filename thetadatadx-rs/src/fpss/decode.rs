@@ -1881,7 +1881,7 @@ mod tests {
     /// The delta-decode maps grow with the live universe and retain every
     /// distinct contract id within a session: there is no per-session cap
     /// (the terminal imposes none), so a large distinct-id universe is held
-    /// in full. The maps reset only at START/STOP/RESTART/RECONNECTED
+    /// in full. The maps reset only at START/STOP
     /// session boundaries via `DeltaState::clear`.
     #[test]
     fn delta_state_normal_session_retains_all_contracts() {
