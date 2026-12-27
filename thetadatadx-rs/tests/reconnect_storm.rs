@@ -115,6 +115,7 @@ fn reconnect_storm_preserves_framing_invariants() {
                         &mut local,
                         &shutdown,
                         &mut delta,
+                        |bar| panic!("unexpected bar: {bar:?}"),
                     );
                     if let Some(internal) = primary
                         && let Some(StreamEvent::Control(c)) = internal.as_public()
@@ -191,6 +192,7 @@ fn post_storm_normal_operation_resumes_immediately() {
                 &mut local,
                 &shutdown,
                 &mut delta,
+                |bar| panic!("unexpected bar: {bar:?}"),
             );
         }
     }
@@ -218,6 +220,7 @@ fn post_storm_normal_operation_resumes_immediately() {
             &mut local,
             &shutdown,
             &mut delta,
+            |bar| panic!("unexpected bar: {bar:?}"),
         );
         if let Some(e) = p
             && let Some(public) = e.as_public()

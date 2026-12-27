@@ -200,8 +200,8 @@ export declare class Config {
    * Set the streaming event ring buffer size (slots). Must be a power of
    * two from `64` to `2^24`; invalid values are rejected immediately. The slot count
    * is a pointer-width value in the core, so it marshals as a `BigInt`
-   * like the other wide streaming knobs: `setStreamingRingSize(BigInt(131072))`.
-   * Default `131_072`.
+   * like the other wide streaming knobs: `setStreamingRingSize(BigInt(524288))`.
+   * Default `524_288`.
    */
   setStreamingRingSize(n: bigint): void
   /**
@@ -315,12 +315,12 @@ export declare class Config {
   get reconnectReplayPaceMs(): bigint
   /**
    * Set the streaming read timeout (ms): the no-frames deadline after which the streaming session is declared dead and reconnects. Validated to `[100, 60_000]` at connect.
-   * Default `10_000n`.
+   * Default `30_000n`.
    */
   setStreamingTimeoutMs(ms: bigint): void
   /**
    * Current `streaming.timeout_ms` value.
-   * Default `10_000n`.
+   * Default `30_000n`.
    */
   get streamingTimeoutMs(): bigint
   /**
@@ -385,7 +385,7 @@ export declare class Config {
   get streamingKeepaliveRetries(): number
   /**
    * Current `streaming.ring_size` value.
-   * Default `131_072n`.
+   * Default `524_288n`.
    */
   get streamingRingSize(): bigint
   /**
@@ -535,13 +535,13 @@ export declare class Config {
   /**
    * Set the number of concurrent in-flight market-data requests: the size of the gRPC channel pool and of the request semaphore that admits requests onto it, resolved at connect time.
    *
-   * Unset, the default, the pool is sized to the account's subscription tier from the auth response (Free 1 / Value 2 / Standard 4 / Pro 8). Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side, so an account boosted above its base tier sets the boosted value and runs that wide. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.
+   * Unset, the default, the pool is sized to the account's allowance from the auth response: its subscription tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus any additional requests it carries. Set, the pool is that size verbatim, with no client-side cap: the allowance is enforced server-side. Requests past the server's allowance surface as `ResourceExhausted` and are retried with backoff. Validation floors an explicit `0` to `1`.
    *
    * `null` or `undefined` unsets the value.
    */
   setMaxConcurrentRequests(n?: number | undefined | null): void
   /**
-   * Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's subscription tier at connect time.
+   * Current `market_data.max_concurrent_requests` value. Unset means the pool is sized to the account's allowance at connect time.
    *
    * `null` when unset.
    */
@@ -6079,7 +6079,7 @@ export interface OhlcTickWithColumns {
   symbols?: Array<string>
 }
 
-/** Streaming OHLCVC bar. */
+/** Streaming OHLCVC bar: the contract's current one, delivered ahead of each trade and with that trade counted. */
 export interface Ohlcvc {
   contract: Contract
   msOfDay: number
@@ -8448,7 +8448,7 @@ export declare const enum RequestType {
   Ohlc = 'ohlc',
 }
 
-/** Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; delta decode state should be cleared on receipt. */
+/** Streaming server stream restart (wire code 31). The server restarts the stream without dropping the TCP connection; contracts and their prices go on as they were. */
 export interface Restart {
 
 }

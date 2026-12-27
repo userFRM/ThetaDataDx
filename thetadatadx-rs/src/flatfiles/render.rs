@@ -199,7 +199,11 @@ fn row(
                 match cell(value)? {
                     Some(Cell::Text(text)) => {
                         out.push('"');
-                        out.push_str(&text.replace('"', "\"\""));
+                        if text.contains('"') {
+                            out.push_str(&text.replace('"', "\"\""));
+                        } else {
+                            out.push_str(text);
+                        }
                         out.push('"');
                     }
                     Some(Cell::Int(n)) => {
@@ -264,6 +268,14 @@ fn push_json_cell(out: &mut String, value: Option<&DataValue>) -> Result<(), Err
 
 fn push_json_string(out: &mut String, text: &str) {
     out.push('"');
+    if text
+        .bytes()
+        .all(|byte| matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\')
+    {
+        out.push_str(text);
+        out.push('"');
+        return;
+    }
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),

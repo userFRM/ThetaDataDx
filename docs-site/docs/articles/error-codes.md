@@ -51,5 +51,6 @@ The [HTTP server](/server/http) answers every failed request the way the termina
 | 400 | Missing or invalid parameter, or more than 32 query parameters; the body names it. |
 | 404 | Unknown endpoint; the body names it. A path the server does not serve at all gets an empty 404. |
 | 410 | A v2 query parameter; the body names its v3 replacement. |
-| 503 | Upstream capacity exhausted after retries; carries `Retry-After`. |
-| Set by the upstream | The upstream service rejected the request. The server answers with the HTTP status the service attaches to the rejection (for example its no-data status when a query matches no rows) and the service's description, or with 500 when the service attaches no status. |
+| 503 | ThetaData cannot be reached, or its capacity is exhausted after retries; the second carries `Retry-After`. |
+| 504 | ThetaData does not answer in time. |
+| Set by the upstream | The upstream service rejected the request. The server answers with the HTTP status the service attaches to the rejection (for example its no-data status when a query matches no rows) and the service's description, or with 503, 504 or 500 when the service attaches no status. |

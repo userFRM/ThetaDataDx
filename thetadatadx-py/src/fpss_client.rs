@@ -409,7 +409,7 @@ impl StreamingClient {
     ///
     /// `with streaming_client.streaming(callback) as session:` registers
     /// `callback` via `start_streaming` on enter and pairs
-    /// `stop_streaming()` + `await_drain(5000)` on exit — same RAII
+    /// `stop_streaming()` + `await_drain(20000)` on exit — same RAII
     /// semantics as the unified client's `streaming()` helper.
     fn streaming(
         slf: Py<Self>,

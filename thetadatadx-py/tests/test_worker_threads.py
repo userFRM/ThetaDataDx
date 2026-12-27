@@ -25,17 +25,18 @@ import sys
 # attempt, and prints the count of tokio worker OS threads. tokio names
 # multi-thread workers ``tokio-rt-worker``; the count tracks N exactly
 # (tokio's own ``num_workers()`` metric is asserted == N by the Rust FFI
-# test ``worker_threads_sizes_the_embedded_runtime``). Authenticating the
-# connect spins at most one auxiliary tokio thread, so the OS-thread count
-# is allowed a +1 slack here while still proving the pool is sized to N
-# and not to the host CPU count.
+# test ``worker_threads_sizes_the_embedded_runtime``). The connect looks up
+# two host names at the same time, for the login and for the first channel,
+# each on an auxiliary tokio thread, so the OS-thread count is allowed a +2
+# slack here while still proving the pool is sized to N and not to the host
+# CPU count.
 _PROBE = r"""
 import collections
 import glob
 
 import thetadatadx as client
 
-N = 2
+N = 1
 
 cfg = client.Config.dev()
 cfg.worker_threads = N
@@ -63,7 +64,7 @@ print(workers)
 
 
 def test_worker_threads_sizes_the_embedded_runtime() -> None:
-    """``worker_threads = 2`` must size the embedded runtime to ~2 workers.
+    """``worker_threads = 1`` must size the embedded runtime to one worker.
 
     A no-op knob would leave the pool at tokio's default size (one worker
     per logical CPU), so on any host with more than three cores this test
@@ -74,9 +75,9 @@ def test_worker_threads_sizes_the_embedded_runtime() -> None:
 
         pytest.skip("thread-name probe reads /proc, Linux-only")
 
-    n = 2
+    n = 1
     cpu_count = os.cpu_count() or 1
-    if cpu_count <= n + 1:
+    if cpu_count <= n + 2:
         import pytest
 
         pytest.skip(f"host has only {cpu_count} CPUs; default sizing is indistinguishable from N={n}")
@@ -91,9 +92,9 @@ def test_worker_threads_sizes_the_embedded_runtime() -> None:
         f"probe exited non-zero: stdout={result.stdout!r} stderr={result.stderr!r}"
     )
     workers = int(result.stdout.strip().splitlines()[-1])
-    # Honored: pool tracks N (allowing one auxiliary tokio thread). A
+    # Honored: pool tracks N (allowing two auxiliary tokio threads). A
     # no-op knob would land at cpu_count (one worker per logical CPU).
-    assert n <= workers <= n + 1, (
+    assert n <= workers <= n + 2, (
         f"expected ~{n} tokio worker threads for worker_threads={n}, got {workers} "
         f"(host has {cpu_count} CPUs — a no-op knob would sit near {cpu_count})"
     )

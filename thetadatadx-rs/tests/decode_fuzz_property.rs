@@ -68,6 +68,7 @@ fn drive_fuzz_input(bytes: Vec<u8>) {
                     &mut local_contracts,
                     &shutdown,
                     &mut delta_state,
+                    |_| {},
                 );
             }
             Ok(None) | Err(_) => return, // bounded termination

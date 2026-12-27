@@ -25,7 +25,7 @@ use std::sync::Arc;
 use prost::Message;
 use thetadatadx::grpc::{Channel, ChannelPool};
 use thetadatadx::wire::{
-    CompressionAlgo, CompressionDescription, DataTable, DataValue, ResponseData, data_value,
+    CompressionAlgo, CompressionDescription, DataTable, DataValue, Price, ResponseData, data_value,
 };
 use thetadatadx::{DirectConfig, EndpointMeta, MarketDataClient};
 
@@ -61,6 +61,19 @@ const EDGES: &[(&str, &str, Edit)] = &[
             for row in &mut table.data_table {
                 row.values.remove(condition);
             }
+        },
+    ),
+    // The lowest price the wire can carry.
+    (
+        "stock_history_quote_lowest_bid",
+        "stock_history_quote",
+        |table| {
+            let bid = column(table, "bid");
+            table.data_table.truncate(1);
+            table.data_table[0].values[bid].data_type = Some(data_value::DataType::Price(Price {
+                value: i32::MIN,
+                r#type: 8,
+            }));
         },
     ),
     // Headers and no rows.

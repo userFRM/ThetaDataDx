@@ -2,16 +2,16 @@
 //!
 //! MDDS RPCs are server-streaming: each call yields a
 //! [`crate::grpc::ServerStreaming`] of `ResponseData` messages whose
-//! payloads are zstd-compressed `DataTable` chunks. Two collection
-//! strategies are provided:
+//! payloads are zstd-compressed `DataTable` chunks. The typed calls,
+//! buffered and streamed, read their rows from each chunk's bytes. Two
+//! helpers build the `DataTable` itself:
 //!
 //! - [`collect_stream`](MarketDataClient::collect_stream) (crate-private) — drains
 //!   the stream into a single merged `DataTable`. Used by the buffered list
-//!   and tick requests, where the caller expects a finite result.
+//!   requests, where the caller expects a finite result.
 //! - [`for_each_chunk`](MarketDataClient::for_each_chunk) (public) — streams each
-//!   chunk into a caller-supplied closure without materializing every row.
-//!   Used by the generated streaming builders and public enough for callers
-//!   processing multi-million-row responses.
+//!   chunk's table into a caller-supplied closure without materializing
+//!   every row.
 
 use std::future::Future;
 use std::ops::ControlFlow;
@@ -1147,10 +1147,10 @@ fn decode_chunk(
 
 #[cfg(test)]
 mod streaming_decode_contract {
-    //! Contract pin: the chunk-by-chunk decode primitive that the
-    //! generated `.stream(handler)` method on every parsed builder
-    //! routes through must surface chunks ONE AT A TIME and never carry
-    //! a per-chunk `proto::DataTable` past its handler invocation.
+    //! Contract pin: the chunk-by-chunk decode primitive behind
+    //! `for_each_chunk` and the local server's responses must surface
+    //! chunks ONE AT A TIME and never carry a per-chunk
+    //! `proto::DataTable` past its handler invocation.
     //!
     //! The contract these tests pin is the structural property that
     //! distinguishes the streaming variant from the buffered
@@ -1378,6 +1378,15 @@ mod streaming_decode_contract {
 
     /// Fold one built chunk into `collect` as a request folds it: from the
     /// chunk's encoded bytes.
+    fn fold_table<T: DecodeRow>(
+        collect: &mut TypedCollect<T>,
+        table: &proto::DataTable,
+    ) -> Result<(), Error> {
+        let bytes = prost::Message::encode_to_vec(table);
+        collect.fold_chunk(&WireTable::parse(&bytes)?)
+    }
+
+    /// [`fold_table`] for rows of one text and one number.
     fn fold<T: DecodeRow>(
         collect: &mut TypedCollect<T>,
         headers: &[&str],
@@ -1399,8 +1408,36 @@ mod streaming_decode_contract {
                 })
                 .collect(),
         };
-        let bytes = prost::Message::encode_to_vec(&table);
-        collect.fold_chunk(&WireTable::parse(&bytes)?)
+        fold_table(collect, &table)
+    }
+
+    /// A symbol cell without text reads as no symbol: it neither takes the
+    /// symbol of the row above nor becomes an empty one.
+    #[test]
+    fn typed_collect_reads_a_symbol_cell_without_text_as_none() {
+        use crate::mdds::shard::RootColumn;
+        use proto::data_value::DataType;
+        let fold = |cells: [Option<DataType>; 2]| {
+            let table = proto::DataTable {
+                headers: vec!["symbol".into()],
+                data_table: cells
+                    .map(|data_type| proto::DataValueList {
+                        values: vec![proto::DataValue { data_type }],
+                    })
+                    .to_vec(),
+            };
+            let mut collect = TypedCollect::<Count>::default();
+            fold_table(&mut collect, &table).expect("chunk folds");
+            collect.into_band().root
+        };
+        assert_eq!(
+            fold([Some(DataType::Number(1)), Some(DataType::NullValue(0))]),
+            RootColumn::Uniform(None)
+        );
+        assert_eq!(
+            fold([Some(DataType::Text("SPY".into())), None]),
+            RootColumn::PerRow(vec![Some("SPY".into()), None])
+        );
     }
 
     /// Test row: each wire row's `count` cell, whatever the headers.
@@ -1555,6 +1592,39 @@ mod streaming_decode_contract {
             ),
             "got {src:?}"
         );
+
+        // The row a failure names counts from the start of the response.
+        use proto::data_value::DataType;
+        let chunk = |times: Vec<DataType>| proto::DataTable {
+            headers: vec!["ms_of_day".into(), "price".into()],
+            data_table: times
+                .into_iter()
+                .map(|time| proto::DataValueList {
+                    values: [time, DataType::Number(100)]
+                        .map(|cell| proto::DataValue {
+                            data_type: Some(cell),
+                        })
+                        .to_vec(),
+                })
+                .collect(),
+        };
+        let mut collect = TypedCollect::<crate::TradeTick>::default();
+        let good = chunk(vec![DataType::Number(1), DataType::Number(2)]);
+        fold_table(&mut collect, &good).expect("two rows fold");
+        let bad = chunk(vec![DataType::Text("x".into())]);
+        let Err(Error::Decode {
+            source: Some(src), ..
+        }) = fold_table(&mut collect, &bad)
+        else {
+            panic!("a text time must fail the chunk");
+        };
+        assert!(
+            matches!(
+                src.downcast_ref::<decode::DecodeError>(),
+                Some(decode::DecodeError::ColumnTypeMismatch { row: 2, .. })
+            ),
+            "got {src:?}"
+        );
     }
 
     #[test]
@@ -1562,8 +1632,7 @@ mod streaming_decode_contract {
         // A hostile peer that sets `original_size = i32::MAX` on a
         // single chunk inside a streaming response cannot bypass the
         // ceiling: the per-chunk decompression rejects it before
-        // allocating. Every path, typed or table, decompresses each chunk
-        // through `decompress_chunk`, where the clamp lives.
+        // allocating, for raw tables and for buffered typed rows.
         let hostile = proto::ResponseData {
             compression_description: Some(proto::CompressionDescription {
                 algo: proto::CompressionAlgo::Zstd as i32,
@@ -1572,14 +1641,16 @@ mod streaming_decode_contract {
             original_size: i32::MAX,
             compressed_data: vec![],
         };
-        let err = decode_chunk(hostile, 4 * 1024 * 1024)
-            .expect_err("hostile original_size must be rejected before alloc");
-        assert!(matches!(
-            err,
-            Error::Decompress {
-                kind: DecompressErrorKind::MessageTooLarge { .. },
-                ..
-            }
-        ));
+        let max = 4 * 1024 * 1024;
+        let typed = TypedCollect::<Count>::default().fold_response(hostile.clone(), max);
+        for result in [decode_chunk(hostile, max).map(drop), typed] {
+            assert!(matches!(
+                result.expect_err("hostile original_size must be rejected before alloc"),
+                Error::Decompress {
+                    kind: DecompressErrorKind::MessageTooLarge { .. },
+                    ..
+                }
+            ));
+        }
     }
 }

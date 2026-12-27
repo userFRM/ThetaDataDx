@@ -266,7 +266,7 @@ macro_rules! py_tick {
                 }
 
                 fn __iter__(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<Py<[<$name ListIter>]>> {
-                    Py::new(py, [<$name ListIter>] { inner: slf.inner.clone(), cursor: 0 })
+                    Py::new(py, [<$name ListIter>] { inner: slf.into(), cursor: 0 })
                 }
 
                 /// Return a plain Python `list` of typed tick pyclass instances.
@@ -304,9 +304,9 @@ macro_rules! py_tick {
             }
 
             #[doc = concat!("Companion iterator for [`", stringify!($name), "List`]. Yields `", stringify!($name), "` pyclass")]
-            #[doc = concat!("instances until the wrapped `Vec` is exhausted, then raises")]
-            #[doc = concat!("`StopIteration`. One allocation at construction (Vec clone); each")]
-            #[doc = concat!("`__next__` only copies one tick out of the inner buffer.")]
+            #[doc = concat!("instances until the list is exhausted, then raises")]
+            #[doc = concat!("`StopIteration`. Holds a reference to the list, so the rows stay")]
+            #[doc = concat!("alive while it runs; each `__next__` copies one tick out.")]
             #[doc = concat!("")]
             #[doc = concat!("`unsendable` keeps the iterator on the thread that created it, so")]
             #[doc = concat!("under free-threaded Python (PEP 703) another thread that reaches it")]
@@ -314,7 +314,7 @@ macro_rules! py_tick {
             #[doc = concat!("cursor.")]
             #[pyclass(module = "thetadatadx", unsendable, skip_from_py_object)]
             pub(crate) struct [<$name ListIter>] {
-                inner: Vec<thetadatadx::$name>,
+                inner: Py<[<$name List>]>,
                 cursor: usize,
             }
 
@@ -325,10 +325,7 @@ macro_rules! py_tick {
                 }
 
                 fn __next__(&mut self) -> Option<$name> {
-                    if self.cursor >= self.inner.len() {
-                        return None;
-                    }
-                    let t = &self.inner[self.cursor];
+                    let t = self.inner.get().inner.get(self.cursor)?;
                     self.cursor += 1;
                     Some($name::from(t))
                 }
@@ -579,7 +576,7 @@ impl StringList {
         Py::new(
             py,
             StringListIter {
-                inner: slf.inner.clone(),
+                inner: slf.into(),
                 cursor: 0,
             },
         )
@@ -613,10 +610,9 @@ impl StringList {
 }
 
 /// Companion iterator for [`StringList`]. Yields owned `String`s
-/// until the wrapped `Vec` is exhausted. One allocation per call to
-/// `__next__` (clone of the inner entry); the underlying Vec is
-/// cloned once at construction so mutating it mid-iteration is
-/// a non-issue.
+/// until the list is exhausted. One allocation per call to
+/// `__next__` (clone of the inner entry). Holds a reference to the
+/// list, so the values stay alive while it runs.
 ///
 /// `unsendable` keeps the iterator on the thread that created it, so
 /// under free-threaded Python (PEP 703) another thread that reaches it
@@ -624,7 +620,7 @@ impl StringList {
 /// cursor.
 #[pyclass(module = "thetadatadx", unsendable, skip_from_py_object)]
 pub(crate) struct StringListIter {
-    inner: Vec<String>,
+    inner: Py<StringList>,
     cursor: usize,
 }
 
@@ -635,10 +631,7 @@ impl StringListIter {
     }
 
     fn __next__(&mut self) -> Option<String> {
-        if self.cursor >= self.inner.len() {
-            return None;
-        }
-        let s = self.inner[self.cursor].clone();
+        let s = self.inner.get().inner.get(self.cursor)?.clone();
         self.cursor += 1;
         Some(s)
     }

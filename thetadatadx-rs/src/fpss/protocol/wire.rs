@@ -347,10 +347,12 @@ pub fn parse_req_response(payload: &[u8]) -> Result<(i32, StreamResponseType), E
     let req_id = i32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
     let resp_code = i32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
 
-    let resp_type = StreamResponseType::from_code(resp_code).ok_or_else(|| Error::Stream {
-        kind: crate::error::StreamErrorKind::ProtocolError,
-        message: format!("unknown REQ_RESPONSE code: {resp_code}"),
-    })?;
+    // A code this build does not know is not an acceptance. The terminal
+    // reports it as an error.
+    let resp_type = StreamResponseType::from_code(resp_code).unwrap_or_else(|| {
+        tracing::warn!(req_id, resp_code, "unknown answer code, read as an error");
+        StreamResponseType::Error
+    });
 
     Ok((req_id, resp_type))
 }
@@ -731,6 +733,15 @@ mod tests {
         let (req_id, resp) = parse_req_response(&data).unwrap();
         assert_eq!(req_id, 1);
         assert_eq!(resp, StreamResponseType::MaxStreamsReached);
+    }
+
+    #[test]
+    fn parse_req_response_unknown_code_is_an_error_answer() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&7i32.to_be_bytes());
+        data.extend_from_slice(&4i32.to_be_bytes());
+        let answer = parse_req_response(&data).unwrap();
+        assert_eq!(answer, (7, StreamResponseType::Error));
     }
 
     #[test]

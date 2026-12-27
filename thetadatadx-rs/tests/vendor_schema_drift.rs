@@ -71,6 +71,7 @@ fn single_unknown_opcode_skipped_without_desync() {
                     &mut local,
                     &shutdown,
                     &mut delta,
+                    |bar| events.extend(bar.as_public().cloned()),
                 );
                 if let Some(e) = p
                     && let Some(public) = e.as_public()

@@ -37,10 +37,10 @@ use thetadatadx::fpss::{StreamData, StreamEvent};
 use crate::fpss_event_to_typed;
 
 /// Disruptor ring size. Matches the production default
-/// `FpssConfig::ring_size = 131_072` (see `thetadatadx-rs/src/config/fpss.rs`)
+/// `FpssConfig::ring_size = 524_288` (see `thetadatadx-rs/src/config/fpss.rs`)
 /// and the core Rust bench, so the Python ceiling is measured against the
 /// out-of-the-box live SDK ring configuration.
-const RING_SIZE: usize = 131_072;
+const RING_SIZE: usize = 524_288;
 
 /// One ring slot. Shape-compatible with the engine's `RingEvent`
 /// (`thetadatadx-rs/src/fpss/ring.rs`).

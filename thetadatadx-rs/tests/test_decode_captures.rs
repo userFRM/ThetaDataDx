@@ -7,7 +7,7 @@
 //! header list, and the first-row field values.
 //!
 //! These tests run the full decode pipeline the client actually uses —
-//! `decode_data_table` → tick-type parser — and would have caught P11 (the
+//! compressed bytes to typed rows — and would have caught P11 (the
 //! `TradeQuoteTick` empty-vec silent-fallback) at PR time by decoding the
 //! stock + option `trade_quote` captures and asserting 8_192 / 98 rows rather
 //! than 0.
@@ -124,9 +124,10 @@ fn load_endpoint_info(endpoint: &str) -> EndpointInfo {
 // ────────────────────────────────────────────────────────────────────────────
 // Per-endpoint tests. Each test:
 //  1. loads the capture,
-//  2. runs `decode_data_table` (same path the MarketDataClient uses),
+//  2. decodes it into a `DataTable`,
 //  3. asserts the row count and header list match the fixture,
-//  4. runs the tick-specific parser and asserts first-row field values.
+//  4. decodes the recorded bytes as a request does and asserts first-row
+//     field values.
 // ────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -443,7 +444,7 @@ fn decode_captures_corporate_action_dividend() {
     assert_row_count(&meta, table.data_table.len());
 
     let rows: Vec<Dividend> =
-        decode_table(&table, thetadatadx::decode::decode_response::<Dividend>)
+        decode_capture(endpoint, thetadatadx::decode::decode_response::<Dividend>)
             .expect("Dividend rows decode");
     assert_eq!(rows.len(), table.data_table.len());
 

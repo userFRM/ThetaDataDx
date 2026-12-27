@@ -1,0 +1,6 @@
+200 OK
+content-type: text/csv; charset=utf-8
+content-disposition: attachment; filename="stock_history_quote_20240614.csv"
+
+timestamp,bid_size,bid_exchange,bid,bid_condition,ask_size,ask_exchange,ask,ask_condition
+2024-06-14T09:30:00.000,2,11,-21474836.48,0,15,1,213.89,0
