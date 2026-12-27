@@ -217,9 +217,7 @@ fn env_var_present(name: &str) -> bool {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("failed to install rustls crypto provider");
+    thetadatadx::__internal_install_ring_crypto_provider();
 
     let mut args = Args::parse();
 

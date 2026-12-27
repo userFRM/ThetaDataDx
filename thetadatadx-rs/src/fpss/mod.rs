@@ -5298,7 +5298,9 @@ mod live_session_tests {
 
     /// Takes a client and logs it in.
     fn log_in(listener: &TcpListener) -> StreamOwned<ServerConnection, TcpStream> {
-        let config = ServerConfig::builder()
+        let config = ServerConfig::builder_with_provider(Arc::new(crate::ring_crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![CERT.into()], PrivateKeyDer::Pkcs8(KEY.into()))
             .unwrap();
@@ -5324,7 +5326,9 @@ mod live_session_tests {
     fn connect(socket: TcpStream, policy: ReconnectPolicy) -> StreamingClient {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(CERT)).unwrap();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(Arc::new(crate::ring_crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
@@ -5360,7 +5364,7 @@ mod live_session_tests {
 
     #[test]
     fn a_live_session_delivers_the_current_bar_ahead_of_each_trade() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         let mut contract = 7_i32.to_be_bytes().to_vec();
         contract.extend(Contract::stock("NVDA").to_bytes());
         let frames = [
@@ -5417,7 +5421,7 @@ mod live_session_tests {
 
     #[test]
     fn a_subscription_changed_while_the_connection_is_down_counts_after_it() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         socket
@@ -5462,7 +5466,7 @@ mod live_session_tests {
 
     #[test]
     fn a_client_closes_at_once_in_the_middle_of_a_frame() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         std::thread::scope(|scope| {
@@ -5487,7 +5491,7 @@ mod live_session_tests {
 
     #[test]
     fn a_client_closed_on_a_quiet_session_sends_what_is_queued_and_stop() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         // The flag is raised before the command is queued, and the I/O thread may
         // see it alone.
         for flag_alone in [false, true] {
@@ -5526,7 +5530,7 @@ mod live_session_tests {
     fn unsubscribe_all_sends_one_stop_and_forgets_what_came_before() {
         use crate::fpss::protocol::SecTypeExt as _;
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let codes = std::thread::scope(|scope| {
@@ -5563,7 +5567,7 @@ mod live_session_tests {
 
     #[test]
     fn a_client_that_has_given_up_refuses_a_subscription() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         socket

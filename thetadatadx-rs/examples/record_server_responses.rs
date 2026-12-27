@@ -39,7 +39,7 @@ type BoxError = Box<dyn std::error::Error>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = thetadatadx::__internal_install_ring_crypto_provider();
     let mut args = std::env::args().skip(1);
     let (Some(creds), Some(dir)) = (args.next(), args.next()) else {
         return Err("usage: record_server_responses <creds file> <golden dir> [case ...]".into());

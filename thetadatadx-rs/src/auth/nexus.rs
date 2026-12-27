@@ -412,7 +412,7 @@ pub async fn authenticate(
 /// state. ALPN is set explicitly because a preconfigured config bypasses
 /// reqwest's ALPN defaulting; `h2` + `http/1.1` matches reqwest's auto mode.
 fn auth_tls_config() -> Result<rustls::ClientConfig, Error> {
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(crate::ring_crypto_provider());
     let verifier = std::sync::Arc::new(
         rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|e| Error::Auth {
             kind: crate::error::AuthErrorKind::NetworkError,

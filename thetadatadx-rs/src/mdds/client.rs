@@ -616,7 +616,7 @@ fn build_rustls_config() -> Result<Arc<rustls::ClientConfig>, Error> {
     // Build the config with an explicit ring provider so the handshake needs
     // no process-global default. ring is the sole provider in the dep graph.
     let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
+        crate::ring_crypto_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_root_certificates(root_store)
