@@ -409,7 +409,7 @@ jobs:
       # features, which the workspace run does not enable — so their tests
       # would otherwise compile to an empty, silently-passing binary. Run
       # them explicitly so a regression in the columnar surface fails CI.
-      - run: cargo test -p thetadatadx-rs --locked --features "arrow,polars,frames,__test-helpers,config-file"
+      - run: cargo test -p thetadatadx-rs --locked --features "arrow,polars,frames,__test-helpers,config-file,metrics-prometheus"
       # The FFI unwind-safety guard (`tests/panic_boundary.rs`) is gated
       # behind `testing-panic-boundary`. It verifies a panic crossing an
       # `extern "C"` boundary is caught and converted to an error code
