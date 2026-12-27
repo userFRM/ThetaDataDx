@@ -1470,13 +1470,11 @@ mod tests {
     /// is looked at and an empty root store is all the config needs.
     fn test_tls_config() -> Arc<rustls::ClientConfig> {
         Arc::new(
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("safe default protocol versions")
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth(),
+            rustls::ClientConfig::builder_with_provider(Arc::new(crate::ring_crypto_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("safe default protocol versions")
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth(),
         )
     }
 }

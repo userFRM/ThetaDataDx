@@ -559,6 +559,15 @@ pub mod prelude {
     pub use crate::tdbe::types::enums::SecType;
 }
 
+/// The TLS provider of every connection.
+///
+/// rustls marks it deprecated for having no post-quantum key exchange; what it
+/// offers is unchanged, and it stays the only provider in the build.
+#[allow(deprecated)]
+pub(crate) fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Install the ring `CryptoProvider` as the process-wide rustls default.
 ///
 /// `rustls`, `tokio-rustls`, `hyper-rustls`, and `rustls-platform-verifier`
@@ -571,7 +580,5 @@ pub mod prelude {
 /// intact. Returns `true` on the install pass that won the race.
 #[doc(hidden)]
 pub fn __internal_install_ring_crypto_provider() -> bool {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .is_ok()
+    ring_crypto_provider().install_default().is_ok()
 }

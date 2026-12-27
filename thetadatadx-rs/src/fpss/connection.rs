@@ -112,7 +112,7 @@ pub(crate) struct ConnectWithStreamArgs<'a> {
 fn ensure_rustls_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
     });
 }
 
@@ -219,12 +219,11 @@ pub fn connect_to_servers(
 fn tls_client_config() -> Result<Arc<ClientConfig>, crate::error::Error> {
     // Build the config with an explicit ring provider so the handshake needs
     // no process-global default. ring is the sole provider in the dep graph.
-    let config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .dangerous()
-            .with_custom_certificate_verifier(PinnedVerifier::new())
-            .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(crate::ring_crypto_provider()))
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedVerifier::new())
+        .with_no_client_auth();
     Ok(Arc::new(config))
 }
 

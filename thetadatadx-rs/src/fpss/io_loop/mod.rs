@@ -4250,13 +4250,12 @@ mod tests {
         let addr = listener.local_addr().expect("local addr");
         let socket = std::net::TcpStream::connect(addr).expect("connect loopback");
         drop(listener);
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default versions")
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
+        let tls =
+            rustls::ClientConfig::builder_with_provider(Arc::new(crate::ring_crypto_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("ring supports the default versions")
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
         let tls = rustls::ClientConnection::new(
             Arc::new(tls),
             "localhost".try_into().expect("a valid server name"),

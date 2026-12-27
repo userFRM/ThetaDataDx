@@ -86,7 +86,7 @@ async fn main() -> ExitCode {
     // Pin ring as the single rustls `CryptoProvider` via the standard
     // `install_default` path — the workspace compiles rustls with only the
     // `ring` provider, so this seats it before the first TLS handshake.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = thetadatadx::__internal_install_ring_crypto_provider();
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
