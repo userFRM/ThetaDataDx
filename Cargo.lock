@@ -3801,7 +3801,6 @@ dependencies = [
  "http",
  "prost",
  "rpassword",
- "rustls",
  "serde",
  "serde_urlencoded",
  "sonic-rs",

@@ -102,8 +102,7 @@ impl PinnedVerifier {
     /// wire during the handshake.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            supported_algs: rustls::crypto::ring::default_provider()
-                .signature_verification_algorithms,
+            supported_algs: crate::ring_crypto_provider().signature_verification_algorithms,
         })
     }
 }
@@ -216,7 +215,7 @@ mod tests {
     /// provider being *installed*, but any test that also constructs a
     /// `ClientConfig` will otherwise panic.
     fn install_provider() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::__internal_install_ring_crypto_provider();
     }
 
     fn server_name(host: &'static str) -> ServerName<'static> {
