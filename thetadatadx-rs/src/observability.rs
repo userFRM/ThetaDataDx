@@ -145,4 +145,27 @@ mod tests {
         let config = DirectConfig::production_defaults().with_metrics_port(9090);
         assert_eq!(config.metrics.port, Some(9090));
     }
+
+    /// The page carries what the SDK records, which needs one `metrics`
+    /// version shared by the SDK and the exporter.
+    #[cfg(feature = "metrics-prometheus")]
+    #[test]
+    fn the_metrics_page_shows_the_sdk_counters() {
+        use std::io::{Read, Write};
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free port")
+            .port();
+        let config = DirectConfig::production_defaults().with_metrics_port(port);
+        try_install_exporter(&config).expect("exporter starts");
+        metrics::counter!("thetadatadx.test.scraped").increment(1);
+
+        let mut page = String::new();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .expect("request");
+        stream.read_to_string(&mut page).expect("response");
+        assert!(page.contains("thetadatadx_test_scraped 1"), "{page}");
+    }
 }

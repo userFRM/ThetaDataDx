@@ -6,6 +6,9 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     groups:
+      # The exporter only sees the SDK's metrics when both use one version.
+      metrics:
+        patterns: ["metrics", "metrics-exporter-prometheus"]
       patch-minor:
         update-types: ["patch", "minor"]
     # sonic-rs 0.5.9 and 0.5.10 do not compile: both import `parse_float32`
