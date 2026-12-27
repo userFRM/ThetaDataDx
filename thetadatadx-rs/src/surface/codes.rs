@@ -87,7 +87,7 @@ pub fn coded_fields() -> Vec<CodedField> {
         CodedField::new(
             "sec_type",
             "SEC_TYPE".into(),
-            "Security type of a streaming contract, carried by `ThetaDataDxContract.sec_type`. `UNKNOWN` marks a data event that arrived before its contract was resolved.",
+            "Security type of a streaming contract, carried by `ThetaDataDxContract.sec_type`. `UNKNOWN` names a code that is none of the others.",
             SecType::ALL.iter().map(|&v| v as i32),
             |code| {
                 SecType::from_code(code)

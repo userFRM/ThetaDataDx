@@ -50,7 +50,7 @@ The server starts:
 | `--email` | | ThetaData email (or set `THETADATA_EMAIL` + `THETADATA_PASSWORD`, or use `--creds`) |
 | `--password` | | ThetaData password (or set `THETADATA_EMAIL` + `THETADATA_PASSWORD`, or use `--creds`) |
 | `--creds` | `creds.txt` | Path to credentials file (email line 1, password line 2) |
-| `--config` | | Path to a TOML config file in the SDK's format (see `thetadatadx-rs/config.default.toml`). The file's values are used as written, except `bulk_fetch`: the server sends each request upstream once, as the terminal does, so the rows come back in the terminal's order. Without it, the server uses production settings with one change suited to a long-running local process: the stream backs off when idle (`wait_mode = "backoff"`) instead of holding a core. |
+| `--config` | | Path to a TOML config file in the SDK's format (see `thetadatadx-rs/config.default.toml`). The file's values are used as written, except `bulk_fetch`: the server sends each request upstream once, as the terminal does, so the rows come back in the terminal's order. Without it, the server uses production settings suited to a long-running local process: the stream sleeps 0.2 ms whenever no event is waiting (`wait_mode = "park"`, `park_interval_us = 200`) instead of holding a core. |
 | `--market-data-region` | `production` | Market-data region: `production` or `stage` |
 | `--streaming-region` | `production` | Streaming region: `production` or `dev` |
 | `--http-port` | `25503` | HTTP REST API port |
@@ -74,7 +74,7 @@ These variables are read from the environment. The credential variables (`THETAD
 | `THETADATA_API_KEY` | | API key for authentication when `--api-key` is not passed. An explicit `--api-key` flag wins over this; both win over the email/password path. The key is never logged or echoed. |
 | `THETADATA_EMAIL` | | Account email. With `THETADATA_PASSWORD`, authenticates the server when no API key is supplied. Outranked by `--api-key` and `THETADATA_API_KEY`; wins over the `--creds` file. |
 | `THETADATA_PASSWORD` | | Account password, paired with `THETADATA_EMAIL`. Never logged or echoed. |
-| `THETADATADX_WS_CLIENT_CAPACITY` | `4096` | Per-client WebSocket send-buffer capacity in events. A larger buffer trades memory for more headroom before a slow consumer drops events; invalid or zero values keep the default. |
+| `THETADATADX_WS_CLIENT_CAPACITY` | `262144` | Per-client WebSocket send-buffer capacity in events. A larger buffer trades memory for more headroom before a slow consumer drops events; invalid or zero values keep the default. |
 
 ## REST API
 
@@ -105,7 +105,7 @@ Mirrored 1:1 from the JVM terminal: unauthenticated `GET`, bare `text/plain` bod
 ```
 GET /v3/terminal/shutdown       # "OK"; kills the server process
 GET /v3/terminal/fpss/status    # streaming channel health: CONNECTED / DISCONNECTED
-GET /v3/terminal/mdds/status    # market-data channel health: CONNECTED / DISCONNECTED
+GET /v3/terminal/mdds/status    # CONNECTED: signed in to the market-data service at start (does not follow an outage)
 ```
 
 ### Response format
@@ -129,7 +129,7 @@ JSON responses carry the v3 body `{ "response": [ ... ] }` (no `header` key), `C
 
 Timestamps are ISO strings (the v2 `ms_of_day` / `date` columns are folded into them) and the option `right` is `CALL` / `PUT`. Each price is written at the precision the vendor sent it with, as the terminal writes it (`550.000`, `0.5800`).
 
-Each response is written as its rows arrive from the vendor, as the terminal writes it. A response that ends within 8 KiB is sent whole, with its `Content-Length`; a longer one is sent with chunked transfer encoding from the moment it outgrows that, so its first rows leave before its last arrive and server memory stays flat at any response size. `json_legacy` is one array per column, so no column is complete before the last row arrives, and it is held whole until then. A failure after a response has begun aborts the transfer, so a truncated response cannot pass for a complete one.
+Each response is written as its rows arrive from the vendor, as the terminal writes it. A response that ends within 8 KiB is sent whole, with its `Content-Length`; a longer one is sent with chunked transfer encoding from the moment it outgrows that, so its first rows leave before its last arrive and server memory stays flat at any response size. `json_legacy`, and `json` for an account created before 31 October 2025, is one array per column, so no column is complete before the last row arrives, and it is held whole until then. A failure after a response has begun aborts the transfer, so a truncated response cannot pass for a complete one.
 
 Every failed request returns the HTTP status with a plain-text (`text/plain`) description, as the terminal answers it.
 
@@ -137,13 +137,16 @@ Every failed request returns the HTTP status with a plain-text (`text/plain`) de
 
 Connect to `ws://127.0.0.1:25520/v1/events` to receive streaming events.
 
-One client at a time: a second connection replaces the first. The existing client receives a Close frame (code 1000, reason `replaced by a new client connection`) and the new client takes over the stream, matching the legacy terminal.
+One client at a time: a second connection takes over the stream, as on the terminal. The terminal leaves the first client connected without data; this server closes it with a Close frame (code 1000, reason `replaced by a new client connection`).
 
 The server sends:
 - `STATUS` messages every second with the streaming connection state
-- `QUOTE`, `TRADE`, `OHLC` events when the streaming feed is connected and subscriptions are active
+- `QUOTE`, `TRADE`, `OHLC`, `MARKET_VALUE` events when the streaming feed is connected and subscriptions are active
+- `STATE` messages (`START`, `STOP`) when the feed starts or stops its session
 
-Send JSON commands to manage subscriptions:
+When the streaming servers cannot be reached, at start or later, the server keeps trying until they are back.
+
+Send JSON commands to manage subscriptions. A Python dict sent as `str(dict)`, as in ThetaData's samples, works as well:
 
 ```json
 {
@@ -161,7 +164,7 @@ Send JSON commands to manage subscriptions:
 - **256 simultaneous HTTP requests admitted at the edge:** requests past the cap queue and are served in order rather than rejected, so a connection flood can't exhaust the runtime. Genuine upstream exhaustion surfaces as `503` + `Retry-After`, not 500. **64 KiB body limit**, **4 KiB WebSocket `Message::Text` cap**.
 - **`BoundedQuery<32>` extractor** counts `&`-delimited query-string pairs BEFORE `serde_urlencoded` runs, so a `?a=1&b=2&...` flood is rejected at parse time rather than after HashMap rehashing allocates MB+.
 - **Streaming TLS** verifies every peer against a captured SubjectPublicKeyInfo pin (`PinnedVerifier`, constant-time SHA-256 compare); MITM presenting any other cert is rejected even if it chains to a trusted CA. See `docs-site/docs/streaming/index.md`.
-- **Dropped events are logged:** when the WebSocket fan-out falls behind and the server's broadcast buffer is full, events are dropped rather than stalling the stream, and a warning with the running total is logged every 1,024 drops.
+- **Dropped events are logged:** when a WebSocket client reads more slowly than events arrive and its send buffer is full, events are dropped rather than stalling the stream, and a warning with the running total is logged every 1,024 drops.
 
 Example: shutting the server down, exactly as with the JVM terminal:
 

@@ -134,8 +134,9 @@ pub(crate) struct MarketDataClient {
 impl MarketDataClient {
     /// Connect to ThetaData and open the market-data channel.
     ///
-    /// Authenticates against Nexus once and opens the in-house gRPC
-    /// channel pool — same first-step behaviour as
+    /// Authenticates against Nexus once and opens the first channel of
+    /// the in-house gRPC channel pool, which opens the others in the
+    /// background — same first-step behaviour as
     /// [`crate::Client`] but the streaming slot is
     /// never entered. A parallel streaming process running under the same
     /// credentials is unaffected by this constructor's authentication

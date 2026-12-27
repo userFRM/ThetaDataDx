@@ -12,19 +12,19 @@
 //! # FPSS Bridge
 //!
 //! `start_fpss_bridge()` connects an `StreamingClient` whose callback converts
-//! each `StreamEvent` to JSON and broadcasts it to all WS clients.
+//! each `StreamEvent` to JSON and queues it for the WS client.
 //!
 //! # Hardening
 //!
 //! The WS router composes the same generic admission layers as the REST
 //! router (`router::build`): a 256-wide `ConcurrencyLimitLayer` and a 64 KiB
-//! `DefaultBodyLimit`. On top of that, `handle_client_message` rejects any
-//! `Message::Text` longer than [`WS_MAX_TEXT_BYTES`](subscribe::WS_MAX_TEXT_BYTES). A legitimate subscribe
-//! / stop command is well under 200 bytes; anything larger is attack-shaped
-//! and discarded before `sonic_rs::from_str` touches it.
+//! `DefaultBodyLimit`. On top of that, the WebSocket codec refuses any client
+//! message longer than [`WS_MAX_TEXT_BYTES`](subscribe::WS_MAX_TEXT_BYTES)
+//! before buffering it, which ends the session. A legitimate subscribe / stop
+//! command is well under 200 bytes; anything larger is attack-shaped and never
+//! reaches `sonic_rs::from_str`.
 
 mod broadcast;
-mod contract_map;
 mod format;
 mod session;
 mod subscribe;

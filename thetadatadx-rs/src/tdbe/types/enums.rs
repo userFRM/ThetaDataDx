@@ -23,13 +23,9 @@ macro_rules! all_variants {
 
 /// Security type identifier.
 ///
-/// `Unknown` is a sentinel for contracts whose shape has not yet been resolved.
-/// The FPSS decoder uses it for the empty-contract placeholder that flows on
-/// data events arriving before their `ContractAssigned` frame — downstream
-/// consumers can pattern-match `sec_type == SecType::Unknown` instead of
-/// relying on `contract.symbol.is_empty()`. `Unknown` has no wire-protocol
-/// representation: [`SecType::from_code`] never returns it, and it is not
-/// serialized in subscribe payloads.
+/// `Unknown` has no wire representation: [`SecType::from_code`] never returns
+/// it, and a subscribe payload never carries it. It names a code from a
+/// binding that is none of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum SecType {
@@ -572,14 +568,22 @@ macro_rules! wire_enums {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = ();
+        impl std::str::FromStr for $name {
+            type Err = ();
 
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 match value {
                     $($wire $(| $alias)* => Ok(Self::$variant),)+
                     _ => Err(()),
                 }
+            }
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = ();
+
+            fn try_from(value: &str) -> Result<Self, Self::Error> {
+                value.parse()
             }
         }
     )*};

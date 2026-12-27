@@ -33,7 +33,7 @@
 //!
 //! [`Channel::server_streaming`] sends a single server-streaming RPC and
 //! returns a [`ServerStreaming`] that yields decoded response messages.
-//! Per-chunk payload decode (zstd + prost `DataTable`) runs inline on
+//! Per-chunk payload decode (zstd, then the rows) runs inline on
 //! the request task, keeping each chunk on its producing connection and
 //! avoiding a cross-thread hand-off for this workload.
 //!
@@ -456,6 +456,27 @@ impl Channel {
         self.in_flight.load(Ordering::Relaxed)
     }
 
+    /// Another channel to the same server with the same settings, not
+    /// connected yet.
+    pub(crate) fn sibling(&self) -> Self {
+        let shared = &self.transport.shared;
+        Self {
+            transport: Transport::with_http2(
+                shared.connector.clone(),
+                shared.http2.clone(),
+                shared.connect_timeout,
+            ),
+            origin: self.origin.clone(),
+            max_message_size: self.max_message_size,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Connect a [`Self::sibling`].
+    pub(crate) async fn open(&self) -> Result<(), BoxError> {
+        self.transport.dial().await.map(drop)
+    }
+
     /// Per-frame decode ceiling honoured by every RPC dispatched on
     /// this channel. Mirrors `DirectConfig::mdds.max_message_size`.
     ///
@@ -664,6 +685,14 @@ impl Transport {
             .initial_connection_window_size(tuning.initial_connection_window_size)
             .keep_alive_interval(tuning.keepalive_interval)
             .keep_alive_timeout(tuning.keepalive_timeout);
+        Self::with_http2(connector, http2, connect_timeout)
+    }
+
+    fn with_http2(
+        connector: GrpcConnector,
+        http2: http2::Builder<TokioExecutor>,
+        connect_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             shared: Arc::new(TransportShared {
                 connector,
@@ -1075,8 +1104,9 @@ impl ConnectorError {
 /// Dials TCP and, when a rustls config is present, runs the TLS
 /// handshake with the crate's single-provider configuration (`ring`
 /// provider, webpki roots, `h2` ALPN, as built by `crate::mdds::client`).
-/// Invoked once at eager connect and again for every redial, so every
-/// connection is wire-equivalent to the original.
+/// Invoked for every dial, and copied to every channel of a pool, so
+/// every connection is wire-equivalent to the first.
+#[derive(Clone)]
 struct GrpcConnector {
     host: Arc<str>,
     port: u16,

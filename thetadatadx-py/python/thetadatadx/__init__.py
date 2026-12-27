@@ -7,20 +7,23 @@ __doc__ = _ext.__doc__
 if hasattr(_ext, "__all__"):
     __all__ = _ext.__all__
 
-# Resolve the package version through `importlib.metadata` so the
-# string the user reads from `thetadatadx.__version__` is the same one
-# the installed wheel's `METADATA` declares — driven by `Cargo.toml`
-# via the maturin build. The "unknown" fallback applies only when
-# `importlib.metadata` cannot resolve the distribution (editable /
-# source-tree imports where the wheel metadata is absent, unusual
-# stale installs). Using a literal sentinel here — rather than a
-# hardcoded version string — keeps the staleness immediately visible
-# to operators inspecting `__version__`, instead of silently lying
-# with a stale number that drifted away from `Cargo.toml`.
-from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
-from importlib.metadata import version as _pkg_version
 
-try:
-    __version__ = _pkg_version("thetadatadx-py")
-except _PackageNotFoundError:
-    __version__ = "unknown"
+def __getattr__(name):
+    """Resolve `__version__` on first read, since `importlib.metadata` is slow to import."""
+    if name != "__version__":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    # Read through `importlib.metadata` so the version is the one the
+    # installed wheel's `METADATA` declares, driven by `Cargo.toml` via the
+    # maturin build. "unknown" applies only when the distribution cannot be
+    # resolved (source-tree imports without wheel metadata, stale installs):
+    # a sentinel shows that at once, where a hardcoded number would drift
+    # from `Cargo.toml` unnoticed.
+    from importlib.metadata import PackageNotFoundError, version
+
+    global __version__
+    try:
+        __version__ = version("thetadatadx-py")
+    except PackageNotFoundError:
+        __version__ = "unknown"
+    return __version__

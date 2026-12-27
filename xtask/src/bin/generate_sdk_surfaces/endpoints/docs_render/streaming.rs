@@ -151,7 +151,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/stocks/trade",
         title: "Stock Trades",
         description: "Real-time trade stream for a stock.",
-        prose: "Streams every trade print for one stock. Each execution delivers a `Trade` event to the registered callback.",
+        prose: "Streams every trade print for one stock. Each execution delivers a `Trade` event to the registered callback, with the stock's current `Ohlcvc` bar ahead of it.",
         event: "Trade",
         rust_sub: "Contract::stock(\"AAPL\").trade()",
         python_sub: "Contract.stock(\"AAPL\").trade()",
@@ -168,7 +168,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/stocks/full-trade",
         title: "Stock Full Trades",
         description: "Every trade across all stocks in one subscription.",
-        prose: "Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers three events, not just the trade: a `Quote` (the last BBO), an `Ohlcvc` bar, and then the `Trade` print itself. Read the symbol off each event's `contract`.",
+        prose: "Streams every trade print across the entire stock universe: one subscription, no per-symbol management. For each traded symbol the stream delivers more than the trade: a `Quote` (the last BBO) and the symbol's current `Ohlcvc` bar arrive before each `Trade` print. Read the symbol off each event's `contract`.",
         event: "Trade",
         rust_sub: "SecType::Stock.full_trades()",
         python_sub: "SecType.STOCK.full_trades()",
@@ -221,7 +221,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/options/trade",
         title: "Option Trades",
         description: "Real-time trade stream for an option contract.",
-        prose: "Streams every trade print for one option contract. Each execution delivers a `Trade` event to the registered callback.",
+        prose: "Streams every trade print for one option contract. Each execution delivers a `Trade` event to the registered callback, with the contract's current `Ohlcvc` bar ahead of it.",
         event: "Trade",
         rust_sub: "Contract::option(\"SPY\", OptionLeg { expiration: \"20261218\", strike: \"570\", right: \"C\" })?.trade()",
         python_sub: "Contract.option(\"SPY\", expiration=\"20261218\", strike=\"570\", right=\"C\").trade()",
@@ -261,7 +261,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/options/full-trade",
         title: "Option Full Trades",
         description: "Every option trade across all underlyings in one subscription.",
-        prose: "Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) and an `Ohlcvc` bar arrive before the `Trade` print, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.",
+        prose: "Streams every option trade print across the entire OPRA universe: one subscription, no per-contract management. For each traded contract the stream delivers more than the trade: a `Quote` (the last NBBO) and the contract's current `Ohlcvc` bar arrive before the `Trade` print, and the next two NBBO `Quote` updates for that contract arrive after it. Read the contract identity off each event's `contract`.",
         event: "Trade",
         rust_sub: "SecType::Option.full_trades()",
         python_sub: "SecType.OPTION.full_trades()",
@@ -316,7 +316,7 @@ const STREAMS: &[StreamSpec] = &[
         path: "streaming/indices/price",
         title: "Index Price",
         description: "Real-time price stream for an index.",
-        prose: "Streams every index value update. Indices publish price prints through the trade feed, so each update delivers a `Trade` event whose `price` field carries the index value. Indices have no full-stream broadcast; subscribe per index.",
+        prose: "Streams every index value update. Indices publish price prints through the trade feed, so each update delivers a `Trade` event whose `price` field carries the index value, with the index's current `Ohlcvc` bar ahead of it. Indices have no full-stream broadcast; subscribe per index.",
         event: "Trade",
         rust_sub: "Contract::index(\"SPX\").trade()",
         python_sub: "Contract.index(\"SPX\").trade()",
@@ -578,8 +578,9 @@ fn full_trade_delivery(spec: &StreamSpec) -> String {
     let _ = write!(
         out,
         "This is not a trade-only feed. For every traded contract the stream delivers three event \
-         types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last {book}) and \
-         the `Ohlcvc` bar are sent automatically before the trade occurs, then the `Trade` follows.{after} \
+         types: a `Quote`, an `Ohlcvc` bar, and the `Trade` print. The `Quote` (the last {book}) \
+         and the contract's current `Ohlcvc` bar arrive automatically before each trade, then the \
+         `Trade` follows.{after} \
          Narrow on `event.kind` (`quote` / `ohlcvc` / `trade`) to handle each, and read the contract \
          identity off every event's `contract`.\n\n",
     );
@@ -606,10 +607,10 @@ fn full_trade_delivery(spec: &StreamSpec) -> String {
         },
     );
 
-    // OHLC behavior: the server sends one bar per traded contract,
-    // automatically, ahead of the trade — no subscription, no toggle.
+    // OHLC behavior: the vendor sends one bar per traded contract and the
+    // decoder keeps it current, ahead of each trade — no subscription, no toggle.
     out.push_str(
-        "## OHLC bars\n\nThe `Ohlcvc` bars on this stream come from upstream automatically: one is sent for each traded contract before its trade, and you do not subscribe to them separately.\n\n",
+        "## OHLC bars\n\nThe `Ohlcvc` bars come with this stream, and you do not subscribe to them separately. ThetaData sends one for each traded contract, before its first trade and with that trade counted. The SDK adds every later trade to it, as the terminal does, and delivers the current bar before that trade. A bar therefore counts the trade that follows it, so do not add the trades to it again. A trade's price counts in cents, or finer where ThetaData's bar is finer: a trade at 206.425 closes at 206.42. ThetaData sends some bars in tenths or whole dollars, so a contract's first bar can lack the cents, and so can its open, and a high or low that no later trade passes, for the rest of the session.\n\nThe bars are part of the event volume: the stream carries one more event for every trade.\n\n",
     );
 
     // Caveats carried from ThetaData's reference that apply to the request.
@@ -732,8 +733,8 @@ pub(super) fn render_stream_pages() -> Result<Vec<(String, String)>, Box<dyn std
         );
         out.push_str("</SdkTabs>\n\n");
 
-        // The full-trade stream is multi-event: upstream sends a quote and
-        // an OHLC bar for every traded contract before the trade print
+        // The full-trade stream is multi-event: a quote and the contract's
+        // current OHLC bar arrive before every trade print
         // (options add the next two NBBO quotes after), so these pages lead
         // with the delivery sequence and document all three event types.
         let is_full_trade = spec.ws_req_type == "FULL_TRADES";

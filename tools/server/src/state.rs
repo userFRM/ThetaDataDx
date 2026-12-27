@@ -1,25 +1,26 @@
 //! Shared application state for the REST + WebSocket server.
 //!
-//! Holds the unified `Client` client, connection flags, per-client
-//! WebSocket channels, and shutdown plumbing. All fields are `Send + Sync`
+//! Holds the unified `Client` client, connection flags, the WebSocket
+//! session, and shutdown plumbing. All fields are `Send + Sync`
 //! behind `Arc` so axum can cheaply clone state into each handler.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use axum::extract::ws::Utf8Bytes;
 use thetadatadx::{Client, MarketDataClient};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{Notify, mpsc};
 
-/// Default per-client channel capacity. Matches the old `broadcast::channel(4096)`.
+/// Default per-client channel capacity.
 ///
-/// At ~10k events/sec peak (market open), 4096 gives ~400ms of headroom
-/// before a slow WebSocket consumer starts dropping events.  Each slot is
-/// an `Arc<str>` (~16 bytes), so 4096 slots cost ~64KB per client.
+/// A full-trade stream sends a quote, a bar and the trade for each print, and
+/// prints come in bursts, so a client needs room for a burst it reads later.
+/// Each slot is an `Arc<str>` (~16 bytes) and is allocated as the queue fills.
 ///
 /// An operator can override this with the `THETADATADX_WS_CLIENT_CAPACITY`
 /// env var (see [`ws_client_capacity`]) — a larger buffer trades memory for
 /// more headroom against a slow consumer on a high-rate stream.
-const WS_CLIENT_CAPACITY: usize = 4096;
+const WS_CLIENT_CAPACITY: usize = 262_144;
 
 /// Environment variable that overrides the per-client WS channel capacity.
 const ENV_WS_CLIENT_CAPACITY: &str = "THETADATADX_WS_CLIENT_CAPACITY";
@@ -40,11 +41,6 @@ fn ws_client_capacity_from(raw: Option<&str>) -> usize {
         .unwrap_or(WS_CLIENT_CAPACITY)
 }
 
-/// Connected WS clients. Each gets its own bounded mpsc sender so the FPSS
-/// callback can fan out a single `Arc<str>` (serialized once) without cloning
-/// the JSON payload per client.
-pub type WsClients = Arc<RwLock<Vec<mpsc::Sender<Arc<str>>>>>;
-
 /// WebSocket option-`strike` wire encoding.
 ///
 /// `Terminal` emits and accepts the JVM terminal's 1/10-cent integer (a
@@ -58,91 +54,47 @@ pub enum StrikeFormat {
     Dollars,
 }
 
-/// FPSS (streaming) channel health, mirroring the JVM terminal's four
-/// reported states (`/v3/terminal/fpss/status` and the WS STATUS heartbeat).
-///
-/// Stored as an [`AtomicU8`] on [`Inner`], written from the FPSS event
-/// callback and read on every heartbeat and status request. The discriminants
-/// are the stored byte values; only [`AppState::set_fpss_status`] ever writes
-/// them, so a load always round-trips a known variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum FpssStatus {
-    /// Socket ack received (code 4), login not yet confirmed — terminal `UNVERIFIED`.
-    Unverified = 0,
-    /// Authenticated and live — terminal `CONNECTED`.
-    Connected = 1,
-    /// Server dropped the connection — terminal `DISCONNECTED`.
-    Disconnected = 2,
-    /// Server or protocol error — terminal `ERROR`.
-    Error = 3,
-}
-
-impl FpssStatus {
-    const fn as_u8(self) -> u8 {
-        self as u8
-    }
-
-    fn from_u8(value: u8) -> Self {
-        match value {
-            0 => Self::Unverified,
-            1 => Self::Connected,
-            3 => Self::Error,
-            // `2` and any unreachable byte (only our setter writes) map to
-            // the pre-connection default.
-            _ => Self::Disconnected,
-        }
-    }
-
-    /// The one-word terminal status token for this state.
-    fn as_terminal_str(self) -> &'static str {
-        match self {
-            Self::Unverified => "UNVERIFIED",
-            Self::Connected => "CONNECTED",
-            Self::Disconnected => "DISCONNECTED",
-            Self::Error => "ERROR",
-        }
-    }
-}
-
-/// Close signal of the currently active WebSocket session, if any.
+/// The active WebSocket session, if any.
 ///
 /// Single-client semantics with REPLACEMENT: when a new client connects,
 /// the previous session's `Notify` fires and that session closes its
-/// socket, matching the legacy terminal, which drops the existing client
-/// to let the new one in. A plain `Mutex` (never held across `.await`) is
-/// sufficient; the critical sections are pointer swaps.
+/// socket. The terminal also serves the newest client alone, but leaves the
+/// one before it connected without data. A plain `Mutex` (never held across
+/// `.await`) is sufficient, and only the event-dispatch thread takes it often.
 #[derive(Default)]
-struct WsSessionSlot(std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>);
+struct WsSessionSlot(Mutex<Option<WsSession>>);
+
+struct WsSession {
+    close: Arc<Notify>,
+    events: mpsc::Sender<Utf8Bytes>,
+}
 
 impl WsSessionSlot {
+    fn lock(&self) -> MutexGuard<'_, Option<WsSession>> {
+        // The slot is whole whatever panicked while it was held.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// See [`AppState::begin_ws_session`].
-    fn begin(&self) -> Arc<tokio::sync::Notify> {
-        let session = Arc::new(tokio::sync::Notify::new());
-        let previous = self
-            .0
-            .lock()
-            .expect("ws session lock is never poisoned: critical sections cannot panic")
-            .replace(Arc::clone(&session));
-        if let Some(previous) = previous {
+    fn begin(&self) -> (Arc<Notify>, mpsc::Receiver<Utf8Bytes>) {
+        let close = Arc::new(Notify::new());
+        let (events, queue) = mpsc::channel(ws_client_capacity());
+        let mut slot = self.lock();
+        if let Some(previous) = slot.as_ref() {
             tracing::info!("new WebSocket client connected; closing the existing session");
-            previous.notify_one();
+            previous.close.notify_one();
         }
-        session
+        *slot = Some(WsSession {
+            close: Arc::clone(&close),
+            events,
+        });
+        (close, queue)
     }
 
     /// See [`AppState::end_ws_session`].
-    fn end(&self, session: &Arc<tokio::sync::Notify>) {
-        let mut slot = self
-            .0
-            .lock()
-            .expect("ws session lock is never poisoned: critical sections cannot panic");
-        if slot
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, session))
-        {
-            *slot = None;
-        }
+    fn end(&self, session: &Arc<Notify>) {
+        self.lock()
+            .take_if(|current| Arc::ptr_eq(&current.close, session));
     }
 }
 
@@ -157,27 +109,14 @@ struct Inner {
     client: Client,
     /// Whether MDDS is connected (true after successful init).
     mdds_connected: AtomicBool,
-    /// FPSS channel health (set by the FPSS bridge callback from stream
-    /// control events). Holds a [`FpssStatus`] discriminant.
-    fpss_status: AtomicU8,
-    /// Per-client channels: FPSS events -> WebSocket clients (zero-copy fan-out).
-    ws_clients: WsClients,
     /// Shutdown signal.
-    shutdown: tokio::sync::Notify,
+    shutdown: Notify,
     /// The currently active WebSocket session (see [`WsSessionSlot`]).
     ws_session: WsSessionSlot,
-    /// Monotonic count of FPSS events dropped on the bounded
-    /// callback->broadcast handoff (see `ws::start_fpss_bridge`). Mirrors the
-    /// FPSS SDK's per-handle `dropped_events()` counter so operators can
-    /// scrape one number to detect WS-side back-pressure independent of the
-    /// SDK-side event ring overrun counter.
-    fpss_broadcast_dropped: AtomicU64,
     /// Per-client WS-send drops: a slow client whose bounded mpsc channel is
-    /// full when [`AppState::broadcast_ws`] tries to fan an event to it.
-    /// Distinct from `fpss_broadcast_dropped` (the upstream callback->task
-    /// handoff): this counts the downstream client-delivery overrun and, like
-    /// the sibling, is rate-limited so one lagged client under a firehose
-    /// cannot flood stderr with a warning per event.
+    /// full when [`AppState::send_ws`] queues an event for it.
+    /// The warning it drives is rate-limited, so one lagged client under a
+    /// firehose cannot flood stderr with a warning per event.
     ws_client_dropped: AtomicU64,
     /// WebSocket option-`strike` wire encoding (see [`StrikeFormat`]).
     strike_format: StrikeFormat,
@@ -194,11 +133,8 @@ impl AppState {
             inner: Arc::new(Inner {
                 client,
                 mdds_connected: AtomicBool::new(true),
-                fpss_status: AtomicU8::new(FpssStatus::Disconnected.as_u8()),
-                ws_clients: Arc::new(RwLock::new(Vec::new())),
-                shutdown: tokio::sync::Notify::new(),
+                shutdown: Notify::new(),
                 ws_session: WsSessionSlot::default(),
-                fpss_broadcast_dropped: AtomicU64::new(0),
                 ws_client_dropped: AtomicU64::new(0),
                 strike_format,
             }),
@@ -208,17 +144,6 @@ impl AppState {
     /// The WebSocket option-`strike` wire encoding this server serves.
     pub fn strike_format(&self) -> StrikeFormat {
         self.inner.strike_format
-    }
-
-    /// Increment the FPSS broadcast-drop counter and return the post-increment
-    /// value. Called from the event-dispatch callback when the bounded
-    /// callback->broadcast channel rejects a `try_send` because the broadcast
-    /// task is lagging (back-pressure) or has exited (shutdown).
-    pub fn record_fpss_broadcast_drop(&self) -> u64 {
-        self.inner
-            .fpss_broadcast_dropped
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1)
     }
 
     /// Borrow the unified `Client` client.
@@ -231,7 +156,7 @@ impl AppState {
     /// Always `CONNECTED` once init succeeds: MDDS is a per-request gRPC
     /// channel with no persistent connection to lose, and the server only
     /// runs if MDDS auth succeeded at startup. There is no live event that
-    /// would flip it, so it stays a bool (unlike the four-state FPSS status).
+    /// would flip it.
     pub fn mdds_status(&self) -> &'static str {
         if self.inner.mdds_connected.load(Ordering::Acquire) {
             "CONNECTED"
@@ -240,112 +165,54 @@ impl AppState {
         }
     }
 
-    /// FPSS connection status string matching the JVM terminal: one of
-    /// `CONNECTED` / `UNVERIFIED` / `DISCONNECTED` / `ERROR`.
+    /// The streaming connection's status, as the terminal reports it on the
+    /// STATUS heartbeat and `/v3/terminal/fpss/status`. The terminal counts the
+    /// connection as up only once the login is verified, so there is no
+    /// `UNVERIFIED`, and no `ERROR` for a connection that is up.
     pub fn fpss_status(&self) -> &'static str {
-        self.fpss_status_kind().as_terminal_str()
+        if self.client().stream().is_authenticated() {
+            "CONNECTED"
+        } else {
+            "DISCONNECTED"
+        }
     }
 
-    /// The current FPSS status as the typed enum (the `&str` terminal token
-    /// form is [`AppState::fpss_status`]).
-    pub fn fpss_status_kind(&self) -> FpssStatus {
-        FpssStatus::from_u8(self.inner.fpss_status.load(Ordering::Acquire))
-    }
-
-    /// Set the FPSS channel health, driven by the stream control events in
-    /// the FPSS bridge callback.
-    pub fn set_fpss_status(&self, status: FpssStatus) {
-        self.inner
-            .fpss_status
-            .store(status.as_u8(), Ordering::Release);
-    }
-
-    /// Register a new WS client, returning the receiver half of its channel.
-    pub async fn register_ws_client(&self) -> mpsc::Receiver<Arc<str>> {
-        let (tx, rx) = mpsc::channel(ws_client_capacity());
-        self.inner.ws_clients.write().await.push(tx);
-        rx
-    }
-
-    /// Fan out a JSON event to all connected WebSocket clients (zero-copy).
+    /// Queue an event's JSON, written by `write` only when a WebSocket client
+    /// is connected, for that client.
     ///
-    /// Each client receives an `Arc::clone` of the same backing string --
-    /// the JSON payload is serialized exactly once regardless of client count.
-    ///
-    /// Async because the broadcast task now runs inside `tokio::spawn`
-    /// (see `ws.rs`). Earlier revisions ran this from the FPSS event ring
-    /// `std::thread` and used `blocking_read`, which panics inside a
-    /// tokio runtime. Using `read().await` yields the executor while
-    /// waiting on the `RwLock`, matching the async context.
-    ///
-    /// If a per-client channel is full, that single slow client's event is
-    /// dropped and a rate-limited warning is logged (one per
-    /// [`WS_DROP_WARN_EVERY_N`] drops) -- the same backpressure semantics as
-    /// the old `broadcast::channel`'s `Lagged` behavior, without letting one
-    /// lagged client flood stderr under a firehose.
-    ///
-    /// If a per-client channel is `Closed` (the receiver side was dropped
-    /// because the WS handler exited), the dead sender is pruned inline --
-    /// we re-acquire the lock in write mode and `retain` on `!is_closed()`
-    /// before returning. This keeps the client list tight on a bursty
-    /// disconnect storm instead of waiting for the next
-    /// `cleanup_ws_clients()` at connection-close time, and prevents the
-    /// `try_send` hot path from revisiting the same dead sender on every
-    /// subsequent broadcast.
-    pub async fn broadcast_ws(&self, event: Arc<str>) {
-        let mut saw_closed = false;
-        {
-            let clients = self.inner.ws_clients.read().await;
-            for tx in clients.iter() {
-                match tx.try_send(Arc::clone(&event)) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        let dropped = self
-                            .inner
-                            .ws_client_dropped
-                            .fetch_add(1, Ordering::Relaxed)
-                            .wrapping_add(1);
-                        if dropped.is_multiple_of(WS_DROP_WARN_EVERY_N) {
-                            tracing::warn!(
-                                dropped_total = dropped,
-                                warn_every_n = WS_DROP_WARN_EVERY_N,
-                                "WebSocket client lagged, dropping events"
-                            );
-                        }
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        saw_closed = true;
-                    }
-                }
+    /// Called on the event-dispatch thread, so it never blocks: a client whose
+    /// queue is full loses the event and the server logs a rate-limited
+    /// warning (one per [`WS_DROP_WARN_EVERY_N`] drops).
+    pub fn send_ws(&self, write: impl FnOnce() -> Option<String>) {
+        let slot = self.inner.ws_session.lock();
+        let Some(session) = slot.as_ref() else { return };
+        let Some(json) = write() else { return };
+        // A closed queue belongs to a session about to leave the slot.
+        if let Err(mpsc::error::TrySendError::Full(_)) = session.events.try_send(json.into()) {
+            let dropped = self
+                .inner
+                .ws_client_dropped
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1);
+            if dropped.is_multiple_of(WS_DROP_WARN_EVERY_N) {
+                tracing::warn!(
+                    dropped_total = dropped,
+                    warn_every_n = WS_DROP_WARN_EVERY_N,
+                    "WebSocket client lagged, dropping events"
+                );
             }
         }
-        if saw_closed {
-            self.inner
-                .ws_clients
-                .write()
-                .await
-                .retain(|tx| !tx.is_closed());
-        }
-    }
-
-    /// Remove senders whose receivers have been dropped (client disconnected).
-    pub async fn cleanup_ws_clients(&self) {
-        self.inner
-            .ws_clients
-            .write()
-            .await
-            .retain(|tx| !tx.is_closed());
     }
 
     /// Begin a WebSocket session, atomically replacing any active one.
     ///
-    /// Returns the close signal for the NEW session. If another session
+    /// Returns the close signal and the event queue of the NEW session. If
+    /// another session
     /// was active, its close signal fires so that session sends a Close
-    /// frame and exits — the legacy terminal's drop-the-existing-client
-    /// behavior. `Notify::notify_one` stores a permit when the previous
+    /// frame and exits. `Notify::notify_one` stores a permit when the previous
     /// session has not reached its `notified().await` yet, so the
     /// replacement signal can never be lost to a race.
-    pub fn begin_ws_session(&self) -> Arc<tokio::sync::Notify> {
+    pub fn begin_ws_session(&self) -> (Arc<Notify>, mpsc::Receiver<Utf8Bytes>) {
         self.inner.ws_session.begin()
     }
 
@@ -355,13 +222,18 @@ impl AppState {
     /// Clears the active slot only when `session` is still the current
     /// one — a replaced session exiting late must not evict its
     /// replacement.
-    pub fn end_ws_session(&self, session: &Arc<tokio::sync::Notify>) {
+    pub fn end_ws_session(&self, session: &Arc<Notify>) {
         self.inner.ws_session.end(session);
     }
 
     /// Signal graceful server shutdown. Stops FPSS streaming if active.
     pub fn shutdown(&self) {
-        self.inner.client.stream().stop_streaming();
+        // Stopping waits for a start under way, which may be trying hosts that
+        // do not answer.
+        let stream = self.inner.client.stream();
+        if stream.is_streaming() {
+            stream.stop_streaming();
+        }
         self.inner.shutdown.notify_waiters();
     }
 
@@ -380,23 +252,7 @@ impl AsRef<MarketDataClient> for AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{FpssStatus, WS_CLIENT_CAPACITY, WsSessionSlot, ws_client_capacity_from};
-
-    /// Every `FpssStatus` maps to its exact terminal token and round-trips
-    /// through its stored `u8` discriminant — the four states the WS
-    /// heartbeat and `/v3/terminal/fpss/status` report.
-    #[test]
-    fn fpss_status_tokens_and_roundtrip() {
-        for (status, token) in [
-            (FpssStatus::Unverified, "UNVERIFIED"),
-            (FpssStatus::Connected, "CONNECTED"),
-            (FpssStatus::Disconnected, "DISCONNECTED"),
-            (FpssStatus::Error, "ERROR"),
-        ] {
-            assert_eq!(status.as_terminal_str(), token);
-            assert_eq!(FpssStatus::from_u8(status.as_u8()), status);
-        }
-    }
+    use super::{WS_CLIENT_CAPACITY, WsSessionSlot, ws_client_capacity_from};
 
     /// Unset env falls back to the compiled-in default capacity.
     #[test]
@@ -428,7 +284,7 @@ mod tests {
     #[tokio::test]
     async fn second_session_fires_first_sessions_close_signal() {
         let slot = WsSessionSlot::default();
-        let first = slot.begin();
+        let (first, mut queue) = slot.begin();
         let _second = slot.begin();
 
         // `notify_one` stores a permit, so the displaced session
@@ -436,6 +292,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), first.notified())
             .await
             .expect("displaced session must observe its close signal");
+        assert!(queue.recv().await.is_none(), "it gets no further events");
     }
 
     /// A replaced session exiting late must not evict its replacement
@@ -443,8 +300,8 @@ mod tests {
     #[tokio::test]
     async fn stale_session_end_does_not_evict_replacement() {
         let slot = WsSessionSlot::default();
-        let first = slot.begin();
-        let second = slot.begin();
+        let (first, _) = slot.begin();
+        let (second, _) = slot.begin();
 
         slot.end(&first);
         let _third = slot.begin();
@@ -456,7 +313,7 @@ mod tests {
     #[tokio::test]
     async fn first_session_begin_fires_no_signal() {
         let slot = WsSessionSlot::default();
-        let only = slot.begin();
+        let (only, _) = slot.begin();
         let waited =
             tokio::time::timeout(std::time::Duration::from_millis(50), only.notified()).await;
         assert!(

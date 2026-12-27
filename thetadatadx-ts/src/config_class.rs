@@ -254,8 +254,8 @@ impl Config {
     /// Set the streaming event ring buffer size (slots). Must be a power of
     /// two from `64` to `2^24`; invalid values are rejected immediately. The slot count
     /// is a pointer-width value in the core, so it marshals as a `BigInt`
-    /// like the other wide streaming knobs: `setStreamingRingSize(BigInt(131072))`.
-    /// Default `131_072`.
+    /// like the other wide streaming knobs: `setStreamingRingSize(BigInt(524288))`.
+    /// Default `524_288`.
     #[napi(js_name = "setStreamingRingSize")]
     pub fn set_streaming_ring_size(&self, n: napi::bindgen_prelude::BigInt) -> napi::Result<()> {
         let value = bigint_to_u64("setStreamingRingSize", &n)?;

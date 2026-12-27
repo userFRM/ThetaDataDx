@@ -1584,6 +1584,27 @@ impl StreamService {
         self.with_streaming(|s| s.subscribe(sub.clone()))
     }
 
+    /// See [`StreamingClient::subscribe_answered`].
+    pub(crate) fn subscribe_answered(
+        &self,
+        sub: Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<crate::StreamResponseType>, Error> {
+        self.with_streaming(|s| s.subscribe_answered(sub))
+    }
+
+    /// See [`StreamingClient::unsubscribe_answered`].
+    pub(crate) fn unsubscribe_answered(
+        &self,
+        sub: Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<crate::StreamResponseType>, Error> {
+        self.with_streaming(|s| s.unsubscribe_answered(sub))
+    }
+
+    /// See [`StreamingClient::unsubscribe_all`].
+    pub(crate) fn unsubscribe_all(&self) -> Result<(), Error> {
+        self.with_streaming(StreamingClient::unsubscribe_all)
+    }
+
     /// Bulk-subscribe a batch of [`Subscription`] values. Stops at the
     /// first error and returns it; previously-installed subscriptions
     /// remain active (the FPSS protocol does not support batched
@@ -2093,6 +2114,55 @@ impl StreamSurface<'_> {
     /// Returns an error on network, authentication, or parsing failure.
     pub fn subscribe(&self, sub: Subscription) -> Result<(), Error> {
         self.0.subscribe(sub)
+    }
+
+    /// Subscribe to `sub` and receive the server's answer to it once the
+    /// server gives it, instead of on the stream. A subscribe made while the
+    /// client reconnects is sent once the connection is back, and one the
+    /// server has not answered when the connection drops is answered from the
+    /// subscribe that restores it on the next connection. The answer channel
+    /// closes unanswered when an unsubscribe removes it before that, and when
+    /// streaming stops or gives up reconnecting first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::subscribe`].
+    pub fn subscribe_answered(
+        &self,
+        sub: Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<crate::StreamResponseType>, Error> {
+        self.0.subscribe_answered(sub)
+    }
+
+    /// Unsubscribe from `sub` and receive the server's answer to it once the
+    /// server gives it, as [`Self::subscribe_answered`] receives a
+    /// subscribe's. ThetaData leaves the unsubscribe of one contract
+    /// unanswered, so do not wait for that one: its channel may close only
+    /// when the connection drops or streaming stops. It closes at once for one
+    /// made while the client reconnects.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsubscribe`].
+    pub fn unsubscribe_answered(
+        &self,
+        sub: Subscription,
+    ) -> Result<tokio::sync::oneshot::Receiver<crate::StreamResponseType>, Error> {
+        self.0.unsubscribe_answered(sub)
+    }
+
+    /// Stop every stock, option and index stream at once, with the message
+    /// ThetaData's terminal sends for its `STOP`. The server confirms with
+    /// [`StreamControl::MarketClose`](crate::fpss::StreamControl::MarketClose)
+    /// and starts afresh: a contract subscribed after it brings its current
+    /// OHLC bar. While the client reconnects nothing is sent: the
+    /// subscriptions are forgotten and not restored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::unsubscribe`].
+    pub fn unsubscribe_all(&self) -> Result<(), Error> {
+        self.0.unsubscribe_all()
     }
 
     /// Bulk-subscribe a batch of [`Subscription`] values. Stops at the
@@ -3542,6 +3612,8 @@ mod tests {
             options_subscription: Some(2),
             indices_subscription: Some(1),
             interest_rate_subscription: Some(0),
+            additional_concurrent_requests: None,
+            created: None,
         };
         // The four fields fold independently through `from_wire`.
         assert_eq!(

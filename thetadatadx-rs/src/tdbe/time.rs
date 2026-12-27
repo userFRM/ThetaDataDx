@@ -175,6 +175,16 @@ fn eastern_offset_ms_at(epoch_ms: i64) -> i64 {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { year + 1 } else { year };
 
+    // Since 2007 the clocks change inside March and November, in UTC as
+    // well, so any other month settles the offset.
+    if year >= 2007 {
+        match month {
+            4..=10 => return -4 * 3_600 * 1_000,
+            12 | 1 | 2 => return -5 * 3_600 * 1_000,
+            _ => {}
+        }
+    }
+
     let (dst_start_utc, dst_end_utc) = if year >= 2007 {
         // Post-2007: second Sunday of March -> first Sunday of November.
         (

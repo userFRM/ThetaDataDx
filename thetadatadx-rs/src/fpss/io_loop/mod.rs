@@ -42,7 +42,6 @@ use std::time::{Duration, Instant};
 use disruptor::{
     EventPoller, RingBufferFull, Sequence, SingleProducerBarrier, build_single_producer,
 };
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::tdbe::types::enums::{RemoveReason, StreamMsgType, StreamResponseType};
@@ -67,19 +66,33 @@ use super::ring::{
     self, AdaptiveWaitStrategy, RingCursors, RingEvent, RingProducer, SequencedProducer,
 };
 
-/// Reference-counted tracked set, keyed by `(kind, key)` and kept in subscribe
-/// order. Each value is `(count, generation)`: the `u32` counts the subscribes
+/// Reference-counted tracked set, keyed by `(kind, key)`. Each value is
+/// `(count, generation)`: the `u32` counts the subscribes
 /// (in-flight or live) that reference the identity, so a rollback of one unsent
 /// subscribe can never remove an entry another concurrent subscribe put on the
 /// wire; the `u64` is a fresh monotonic generation stamped whenever the entry is
 /// created (count 0 -> 1), so an unsubscribe + re-subscribe of the same identity
 /// yields a distinguishable new instance the reconnect replay can detect. The
 /// entry is present iff its count is at least one; `active_subscriptions()`
-/// reports it once regardless of count. Keyed so a subscribe finds its entry
-/// in constant time: a linear scan made a bulk subscribe over a whole option
-/// chain quadratic.
+/// reports it once regardless of count. A map in no particular order, so a
+/// subscribe or an unsubscribe over a whole option chain costs the same per
+/// contract as over one once its answers are in; read it through
+/// [`in_subscribe_order`].
 pub(in crate::fpss) type TrackedSet<T> =
-    IndexMap<(super::protocol::SubscriptionKind, T), (u32, u64)>;
+    HashMap<(super::protocol::SubscriptionKind, T), (u32, u64)>;
+
+/// The tracked identities with their generations, oldest subscribe first. The
+/// generation is stamped under the set's own lock, so it is the subscribe order.
+pub(in crate::fpss) fn in_subscribe_order<T: Clone>(
+    subs: &TrackedSet<T>,
+) -> Vec<((super::protocol::SubscriptionKind, T), u64)> {
+    let mut entries: Vec<_> = subs
+        .iter()
+        .map(|(id, &(_, generation))| (id.clone(), generation))
+        .collect();
+    entries.sort_unstable_by_key(|&(_, generation)| generation);
+    entries
+}
 
 /// The per-contract [`TrackedSet`].
 pub(in crate::fpss) type ActiveSubs = Arc<Mutex<TrackedSet<Contract>>>;
@@ -129,30 +142,41 @@ fn reconnect_drop_for_decoded_event(event: &FpssEventInternal) -> Option<Session
 /// reaches a power of two in size (see [`PENDING_SUB_TTL`]).
 type PendingSubs = Arc<Mutex<HashMap<i32, PendingSubEntry>>>;
 
-/// A pending subscribe correlation plus the instant it was recorded.
-#[derive(Debug, Clone)]
+/// A pending request correlation plus the instant it was recorded.
+#[derive(Debug)]
 pub(in crate::fpss) struct PendingSubEntry {
-    /// The tracked subscription this `req_id` answers.
-    pub sub: super::protocol::PendingSub,
+    /// The tracked subscription this `req_id` answers, or `None` when the
+    /// answer settles nothing in the tracked set: an unsubscribe's, or that
+    /// of a subscribe an unsubscribe has since removed.
+    pub sub: Option<super::protocol::PendingSub>,
+    /// The callers waiting for the answer, which then goes to them instead of
+    /// the stream: one, or on a replayed subscribe every caller its
+    /// subscription had when the connection dropped.
+    pub answered: Vec<tokio::sync::oneshot::Sender<StreamResponseType>>,
     /// When the correlation was recorded, for TTL-based eviction.
     pub recorded_at: std::time::Instant,
 }
 
-/// How long a pending subscribe correlation may live before it is treated as
-/// abandoned and swept. The server answers a subscribe well inside this
-/// window; an entry older than this never received its `REQ_RESPONSE` (the
-/// server suppressed it, or answered with the uncorrelated `-1` sentinel) and
-/// can never be matched, so retaining it only grows the map.
+/// How long a pending correlation nobody waits on may live before it is
+/// treated as abandoned and swept. The server answers a request well inside
+/// this window; an entry older than this never received its `REQ_RESPONSE`
+/// (the server suppressed it, or answered with the uncorrelated `-1` sentinel)
+/// and can never be matched, so retaining it only grows the map.
 const PENDING_SUB_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Drop pending correlations that can no longer be matched.
 ///
-/// Sweeps entries older than [`PENDING_SUB_TTL`]. The caller holds the
-/// `pending_subs` lock; the sweep touches only in-memory map state and
-/// performs no I/O, so the lock is never held across a syscall.
+/// Sweeps entries older than [`PENDING_SUB_TTL`], except a tracked subscribe a
+/// caller still waits on: one made during an outage is answered once the
+/// connection is back, however long that takes. The caller holds the `pending_subs` lock;
+/// the sweep touches only in-memory map state and performs no I/O, so the lock
+/// is never held across a syscall.
 pub(in crate::fpss) fn evict_stale_pending(map: &mut HashMap<i32, PendingSubEntry>) {
     let now = std::time::Instant::now();
-    map.retain(|_, entry| now.duration_since(entry.recorded_at) < PENDING_SUB_TTL);
+    map.retain(|_, entry| {
+        now.duration_since(entry.recorded_at) < PENDING_SUB_TTL
+            || entry.sub.is_some() && entry.answered.iter().any(|caller| !caller.is_closed())
+    });
 }
 
 /// Drop the in-flight subscribe correlation(s) for one tracked identity.
@@ -166,6 +190,8 @@ pub(in crate::fpss) fn evict_stale_pending(map: &mut HashMap<i32, PendingSubEntr
 /// unsubscribe boundary keeps the invariant that at most one resident
 /// correlation per identity exists and it always names the current live entry,
 /// so an `apply_req_response` rejection can untrack purely by `req_id` lookup.
+/// A correlation a caller waits on stays, detached from the identity, so the
+/// server's answer still reaches that caller.
 ///
 /// The map is keyed by `req_id`, so identity removal is a single retain pass.
 /// The caller holds the `pending_subs` lock; this touches only in-memory map
@@ -174,7 +200,13 @@ pub(in crate::fpss) fn evict_pending_for_identity(
     map: &mut HashMap<i32, PendingSubEntry>,
     identity: &super::protocol::PendingSub,
 ) {
-    map.retain(|_, entry| &entry.sub != identity);
+    map.retain(|_, entry| {
+        if entry.sub.as_ref() != Some(identity) {
+            return true;
+        }
+        entry.sub = None;
+        !entry.answered.is_empty()
+    });
 }
 /// The full-stream [`TrackedSet`], keyed by `(kind, sec_type)`.
 pub(in crate::fpss) type ActiveFullSubs =
@@ -212,6 +244,9 @@ pub(in crate::fpss) fn inc_active<T: Hash + Eq>(
 /// and its send. `send` is a non-blocking `try_send`, so the lock is not held
 /// across a blocking call; the nested lock order is `pending_subs` then the
 /// tracked-set mutex then the command sender, and no path takes them in reverse.
+///
+/// `answered`, when it holds a caller, is told the server's answer instead of
+/// the stream; a refused send hands it back for the next attempt.
 pub(in crate::fpss) fn track_inflight_subscribe<T, F>(
     pending_subs: &PendingSubs,
     active: &Mutex<TrackedSet<T>>,
@@ -219,6 +254,7 @@ pub(in crate::fpss) fn track_inflight_subscribe<T, F>(
     key: T,
     req_id: i32,
     sub: super::protocol::PendingSub,
+    answered: &mut Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
     send: F,
 ) -> Result<(), crate::error::Error>
 where
@@ -245,7 +281,8 @@ where
     pending.insert(
         req_id,
         PendingSubEntry {
-            sub,
+            sub: Some(sub),
+            answered: answered.take().into_iter().collect(),
             recorded_at: std::time::Instant::now(),
         },
     );
@@ -255,7 +292,9 @@ where
         // is atomic, no reconnect or concurrent subscribe can have observed or
         // replayed this entry, so the drop is unconditional — the ownership gate
         // a separate post-send rollback once needed is obsolete.
-        pending.remove(&req_id);
+        *answered = pending
+            .remove(&req_id)
+            .and_then(|mut entry| entry.answered.pop());
         dec_active(
             &mut active
                 .lock()
@@ -268,9 +307,9 @@ where
     Ok(())
 }
 
-/// Enqueue an unsubscribe frame and, only if it was accepted by the command
-/// channel, fully untrack the identity — all as one atomic unit under a single
-/// held `pending_subs` lock: drop every tracked reference for `(kind, key)` and
+/// Enqueue an unsubscribe frame and, unless the command channel refused it,
+/// fully untrack the identity, all as one atomic unit under a single held
+/// `pending_subs` lock: drop every tracked reference for `(kind, key)` and
 /// evict its in-flight correlations.
 ///
 /// The send and the untrack are one unit so a same-identity re-subscribe cannot
@@ -280,28 +319,78 @@ where
 /// so the subscription is still live on the wire and the entry is left tracked;
 /// the error is surfaced. The tracked-set mutex and the command sender are
 /// nested inside `pending_subs`, matching every other identity mutation.
+///
+/// `send` returns `false` when the stream is down and there was nothing to
+/// send. `answered`, when it holds a caller, is told the server's answer to the
+/// unsubscribe, sent as `req_id`, instead of the stream; it closes when there
+/// was nothing to send, and a refused send leaves it for the next attempt.
 pub(in crate::fpss) fn send_then_untrack_on_unsubscribe<T, F>(
     pending_subs: &PendingSubs,
     active: &Mutex<TrackedSet<T>>,
     kind: super::protocol::SubscriptionKind,
     key: &T,
     identity: &super::protocol::PendingSub,
+    req_id: i32,
+    answered: &mut Option<tokio::sync::oneshot::Sender<StreamResponseType>>,
     send: F,
 ) -> Result<(), crate::error::Error>
 where
     T: Hash + Eq + Clone,
-    F: FnOnce() -> Result<(), crate::error::Error>,
+    F: FnOnce() -> Result<bool, crate::error::Error>,
 {
     let mut pending = pending_subs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Still subscribed on the wire if this fails: leave the entry tracked.
+    let sent = send()?;
+    active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&(kind, key.clone()));
+    evict_pending_for_identity(&mut pending, identity);
+    if let Some(answered) = answered.take().filter(|_| sent) {
+        if pending.len().is_power_of_two() {
+            evict_stale_pending(&mut pending);
+        }
+        pending.insert(
+            req_id,
+            PendingSubEntry {
+                sub: None,
+                answered: vec![answered],
+                recorded_at: std::time::Instant::now(),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Enqueue the STOP that ends every stream and, unless the command channel
+/// refused it, forget every tracked identity, as one atomic unit under
+/// `pending_subs` like [`send_then_untrack_on_unsubscribe`]. A caller waiting
+/// for an answer goes on waiting: the server answers what it was sent ahead of
+/// the STOP.
+pub(in crate::fpss) fn send_then_untrack_all(
+    pending_subs: &PendingSubs,
+    active: &ActiveSubs,
+    active_full: &ActiveFullSubs,
+    send: impl FnOnce() -> Result<bool, crate::error::Error>,
+) -> Result<(), crate::error::Error> {
+    let mut pending = pending_subs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     send()?;
     active
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .shift_remove(&(kind, key.clone()));
-    evict_pending_for_identity(&mut pending, identity);
+        .clear();
+    active_full
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    pending.retain(|_, entry| {
+        entry.sub = None;
+        !entry.answered.is_empty()
+    });
     Ok(())
 }
 
@@ -324,7 +413,9 @@ where
 /// the identity was merely unsubscribed (gone), the insert is likewise skipped
 /// and the unsubscribe's own queued frame nets out the just-written subscribe on
 /// the wire. The tracked-set mutex is nested inside `pending_subs`, matching
-/// every other identity mutation.
+/// every other identity mutation. `answered` holds the callers still waiting
+/// for the answer to a subscribe of the identity made before the reconnect;
+/// their channels close when the correlation is skipped.
 fn track_replay_correlation_if_tracked<T: Hash + Eq + Clone>(
     pending_subs: &PendingSubs,
     active: &Mutex<TrackedSet<T>>,
@@ -333,6 +424,7 @@ fn track_replay_correlation_if_tracked<T: Hash + Eq + Clone>(
     snapshot_gen: u64,
     req_id: i32,
     sub: super::protocol::PendingSub,
+    answered: Vec<tokio::sync::oneshot::Sender<StreamResponseType>>,
 ) {
     let mut pending = pending_subs
         .lock()
@@ -346,10 +438,30 @@ fn track_replay_correlation_if_tracked<T: Hash + Eq + Clone>(
         pending.insert(
             req_id,
             PendingSubEntry {
-                sub,
+                sub: Some(sub),
+                answered,
                 recorded_at: std::time::Instant::now(),
             },
         );
+    }
+}
+
+/// Forget the correlations of a connection that dropped, which can never be
+/// answered, and add the callers of its unanswered subscribes to `waiting`,
+/// all of them under their subscription, to be answered from its replayed
+/// subscribe. The channel of a caller whose subscription is gone, by its own
+/// unsubscribe or a later one, closes: nothing is left to answer.
+fn collect_waiting(
+    pending: &mut HashMap<i32, PendingSubEntry>,
+    waiting: &mut HashMap<
+        super::protocol::PendingSub,
+        Vec<tokio::sync::oneshot::Sender<StreamResponseType>>,
+    >,
+) {
+    for (_, mut entry) in pending.drain() {
+        if let Some(sub) = entry.sub {
+            waiting.entry(sub).or_default().append(&mut entry.answered);
+        }
     }
 }
 
@@ -364,19 +476,38 @@ pub(in crate::fpss) fn dec_active<T: Hash + Eq + Clone>(
     if let Some((refs, _)) = subs.get_mut(&id) {
         *refs -= 1;
         if *refs == 0 {
-            subs.shift_remove(&id);
+            subs.remove(&id);
         }
     }
 }
 
-/// Discard every queued outbound `WriteFrame` (a stale subscribe or ping) from
-/// the command channel without writing it. Returns `true` if a `Shutdown` (or a
-/// disconnected sender) was seen — in which case `shutdown` is set so the caller
-/// can tear down.
+/// Ends the wait for the rest of a frame once the client is shutting down: the
+/// frame reader itself retries until its stall timeout.
+struct UntilShutdown<'a, R> {
+    reader: &'a mut R,
+    shutdown: &'a AtomicBool,
+}
+
+impl<R: std::io::Read> std::io::Read for UntilShutdown<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf).map_err(|e| {
+            if framing::is_transient_read(&e) && self.shutdown.load(Ordering::Relaxed) {
+                std::io::ErrorKind::ConnectionAborted.into()
+            } else {
+                e
+            }
+        })
+    }
+}
+
+/// Empty the command channel, discarding every queued frame. Returns `true` if
+/// a `Shutdown` (or a disconnected sender) was seen, in which case `shutdown` is
+/// set so the caller can tear down.
 ///
-/// The reconnect path discards these frames because the tracked subscription
-/// set, replayed from source of truth, already covers every subscribe/unsubscribe
-/// whose frame is here; writing the queued frame too would duplicate the replay.
+/// The reconnect path discards queued frames because the tracked subscription
+/// set, replayed from source of truth, already covers them; writing the queued
+/// frame too would duplicate the replay. An unsubscribe needs no frame either:
+/// the new connection holds none of the old one's streams.
 /// Draining under the caller's held `pending_subs` (at the reconnect snapshot)
 /// additionally splits the command timeline at the snapshot: a frame not drained
 /// here landed after the snapshot and is instead written-and-correlated by the
@@ -510,6 +641,11 @@ pub(in crate::fpss) struct IoLoopArgs<P> {
     /// the entry when the server's `REQ_RESPONSE` lands, and on a rejection
     /// also drops the matching tracked subscription so it is not re-replayed.
     pub pending_subs: PendingSubs,
+    /// Set from a drop until the replay on the next connection starts: no
+    /// connection holds the subscriptions, and the replay sends whatever is
+    /// tracked by then, so a request made meanwhile only changes the tracked
+    /// set and sends nothing. Read and written under the `pending_subs` lock.
+    pub stream_down: Arc<AtomicBool>,
     pub dropped: Arc<AtomicU64>,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
@@ -546,6 +682,13 @@ fn host_index(hosts: &[(String, u16)], addr: &str) -> Option<usize> {
     hosts
         .iter()
         .position(|(host, port)| format!("{host}:{port}") == addr)
+}
+
+/// The host to dial first once `addr` took a connection but not the login: the
+/// next one, so that repeated failures go through them all instead of returning
+/// to the first that answers.
+fn host_after(hosts: &[(String, u16)], addr: &str) -> Option<usize> {
+    host_index(hosts, addr).map(|index| (index + 1) % hosts.len())
 }
 
 /// Turns an `io_loop` panic into an observable dispatcher failure.
@@ -644,41 +787,54 @@ impl<P: RingProducer> GuardedProducer<P> {
 /// [`evict_pending_for_identity`]), so a subscribe superseded by an unsubscribe
 /// then re-subscribe of the same identity has no resident correlation for its
 /// old `req_id`, and a late rejection of that id is a no-op.
+///
+/// Returns whether a caller waited for this answer: it then goes to every such
+/// caller, even one that has since stopped waiting, and not to the stream.
 fn apply_req_response(
     req_id: i32,
     result: StreamResponseType,
     pending_subs: &PendingSubs,
     active_subs: &ActiveSubs,
     active_full_subs: &ActiveFullSubs,
-) {
-    // Hold `pending_subs` across both the correlation removal and the reference
-    // drop so the pair is indivisible against a same-identity unsubscribe +
-    // re-subscribe: releasing the lock between them would let a re-subscribe
-    // install a fresh reference in the gap that this stale rejection would then
-    // drop by value. The tracked-set mutex is nested inside `pending_subs`,
-    // matching `track_inflight_subscribe` and the reconnect snapshot+clear.
-    let mut pending = pending_subs
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(entry) = pending.remove(&req_id) else {
-        return;
+) -> bool {
+    let answered = {
+        // Hold `pending_subs` across both the correlation removal and the
+        // reference drop so the pair is indivisible against a same-identity
+        // unsubscribe + re-subscribe: releasing the lock between them would
+        // let a re-subscribe install a fresh reference in the gap that this
+        // stale rejection would then drop by value. The tracked-set mutex is
+        // nested inside `pending_subs`, matching `track_inflight_subscribe`
+        // and the reconnect snapshot+clear.
+        let mut pending = pending_subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = pending.remove(&req_id) else {
+            return false;
+        };
+        if let Some(sub) = &entry.sub
+            && result != StreamResponseType::Subscribed
+        {
+            dec_active_for_pending_sub(sub, active_subs, active_full_subs);
+            // warn, not debug: an otherwise silent drop leaves a capped or
+            // unentitled stream looking live under a default subscriber. The
+            // reason (MAX_STREAMS_REACHED / INVALID_PERMS / ERROR, the name
+            // every binding gives the code) rides the `result` field; the
+            // reference is already dropped above, so it is not replayed on
+            // reconnect.
+            tracing::warn!(
+                req_id,
+                result = %result,
+                "stream subscription rejected and dropped; it will not be replayed on reconnect"
+            );
+        }
+        entry.answered
     };
-
-    if matches!(result, StreamResponseType::Subscribed) {
-        return;
+    let waited = !answered.is_empty();
+    for caller in answered {
+        // A caller that stopped waiting has nobody to tell.
+        let _ = caller.send(result);
     }
-
-    dec_active_for_pending_sub(&entry.sub, active_subs, active_full_subs);
-    // warn, not debug: an otherwise silent drop leaves a capped or unentitled
-    // stream looking live under a default subscriber. The reason
-    // (MAX_STREAMS_REACHED / INVALID_PERMS / ERROR, the name every binding
-    // gives the code) rides the `result` field; the reference is already
-    // dropped above, so it is not replayed on reconnect.
-    tracing::warn!(
-        req_id,
-        result = %result,
-        "stream subscription rejected and dropped; it will not be replayed on reconnect"
-    );
+    waited
 }
 
 /// Drive [`apply_req_response`] from the client-module tests, which need to
@@ -748,6 +904,7 @@ where
         active_subs,
         active_full_subs,
         pending_subs,
+        stream_down,
         dropped,
         connect_timeout,
         read_timeout,
@@ -849,7 +1006,7 @@ where
         );
     }
 
-    // Split the stream into buffered read + buffered write.
+    // Buffers the reads only; frames to send are gathered before each write.
     let mut reader = BufReader::new(stream);
 
     // Per-contract delta state for FIT decompression.
@@ -865,6 +1022,9 @@ where
 
     // Reusable frame payload buffer.
     let mut frame_buf: Vec<u8> = Vec::with_capacity(framing::MAX_PAYLOAD_LEN);
+
+    // Reusable buffer for the frames one command drain sends.
+    let mut outbound: Vec<u8> = Vec::new();
 
     // Outer reconnection loop: each iteration runs one connection session.
     // On involuntary disconnect, the policy decides whether to reconnect.
@@ -890,6 +1050,7 @@ where
     // dead. Slice-count accounting drifted (each slice is "roughly"
     // `io_read_slice` long, plus scheduling), so the deadline now
     // holds regardless of the configured slice size.
+    let step_timeout = super::protocol::step_timeout(read_timeout);
     let read_timeout_ms_total = u64::try_from(read_timeout.as_millis()).unwrap_or(u64::MAX);
     let mut current_host = host_index(
         &hosts,
@@ -899,6 +1060,8 @@ where
             .clone(),
     );
     let mut last_known_good_host = None;
+    // Set by a failed login until the next one that succeeds.
+    let mut next_host = None;
 
     // Originating disconnect carried across consecutive FAILED
     // redials. A rate-limited (`TooManyRequests`) or `ServerRestarting`
@@ -916,6 +1079,11 @@ where
     // re-established.
     let mut pending_drop: Option<SessionDrop> = None;
 
+    // The callers of subscribes still unanswered when the connection dropped,
+    // by identity: each is answered from its identity's replayed subscribe.
+    // Kept across sessions, so a replay cut short leaves them to the next.
+    let mut waiting = HashMap::new();
+
     'session: loop {
         // Session-local liveness clock: starts at session entry so a
         // session that never delivers a frame still times out exactly
@@ -927,10 +1095,10 @@ where
         // read: the only `reader` available here is the dead pre-drop
         // stream, so reading it would waste a full `read_timeout` and emit
         // a spurious `TimedOut` Disconnected/Reconnecting pair before
-        // re-deriving the wrong class. Honour the shutdown flag first (the
-        // inner loop's own first act) so a carried reason can never wedge
-        // a shutting-down thread, then drive the reconnect decision
-        // straight off the preserved reason instead of the stale read. A
+        // re-deriving the wrong class. Honour the shutdown flag first, so a
+        // carried reason can never wedge a shutting-down thread, then drive
+        // the reconnect decision straight off the preserved reason instead of
+        // the stale read. A
         // session that successfully reconnected has no carried reason, so
         // a live read on it always re-derives a fresh class below: the
         // carry only holds the class WHILE we are still failing to
@@ -952,13 +1120,15 @@ where
             carried
         } else {
             'inner: loop {
-                if shutdown.load(Ordering::Relaxed) {
-                    break 'session;
-                }
-
                 // --- Phase 1: Try to read a frame (short blocking read) ---
-                match read_frame_into_with_stall_timeout(&mut reader, &mut frame_buf, read_timeout)
+                let mut frames = UntilShutdown {
+                    reader: &mut reader,
+                    shutdown: &shutdown,
+                };
+                match read_frame_into_with_stall_timeout(&mut frames, &mut frame_buf, read_timeout)
                 {
+                    // Falls through to the drain, which sends what is queued and STOP.
+                    Err(_) if shutdown.load(Ordering::Relaxed) => {}
                     Ok(FrameRead::SkippedUnknown) => {
                         // An unknown-code frame was consumed to stay aligned.
                         // Don't advance `last_frame_at` (an unknown frame is not
@@ -1019,7 +1189,7 @@ where
                         // next drop, which measures uptime from this anchor.
                         reconnect_state.note_data_received();
 
-                        let primary = decode_frame(
+                        let mut primary = decode_frame(
                             code,
                             &frame_buf[..payload_len],
                             received_at_ns,
@@ -1027,6 +1197,11 @@ where
                             &mut local_contracts,
                             &shutdown,
                             &mut delta_state,
+                            |bar| {
+                                if producer.try_publish(|slot| slot.event = bar).is_err() {
+                                    dropped.fetch_add(1, Ordering::Relaxed);
+                                }
+                            },
                         );
 
                         // Correlate a subscription response to the subscribe it
@@ -1035,28 +1210,27 @@ where
                         // neither re-replayed on the next reconnect nor over-
                         // reported by `active_subscriptions()`; an accepting one
                         // simply clears the pending entry and keeps it tracked.
+                        // An answer callers wait for goes to those callers only.
                         if let Some(FpssEventInternal::Control(StreamControl::ReqResponse {
                             req_id,
                             result,
                         })) = &primary
-                        {
-                            apply_req_response(
+                            && apply_req_response(
                                 *req_id,
                                 *result,
                                 &pending_subs,
                                 &active_subs,
                                 &active_full_subs,
-                            );
+                            )
+                        {
+                            primary = None;
                         }
 
                         // A permanent disconnect decided by the decoder ends
-                        // this session: it sets `shutdown`, and the reason is
-                        // one `reconnect_delay` will not retry, so the loop
-                        // leaves through the shutdown check above without
-                        // entering the reconnect decision. That check cannot
-                        // tell a server-initiated end from a user-initiated
-                        // one, so the terminal event is published here, where
-                        // the reason is still in hand. Without it a consumer
+                        // this session: the reason is one `reconnect_delay`
+                        // will not retry, so the loop leaves without entering
+                        // the reconnect decision, and the terminal event is
+                        // published here. Without it a consumer
                         // reads the session as still trying, for ever. It is
                         // published after the `Disconnected` it follows from,
                         // because nothing may follow the terminal event.
@@ -1091,6 +1265,7 @@ where
                         }
                         if let Some(session_drop) = permanent_drop {
                             publish_exhausted!(session_drop, 0);
+                            break 'session;
                         }
                     }
                     Ok(FrameRead::Eof) => {
@@ -1186,77 +1361,76 @@ where
                 }
 
                 // --- Phase 2: Drain command channel (non-blocking) ---
-                loop {
+                // The frames leave together in one write at the end of the
+                // drain, so a subscribe over a whole option chain is a few
+                // sends rather than one per contract.
+                //
+                // The flag alone ends the session too: it is raised before
+                // `Shutdown` is queued, and a full channel refuses `Shutdown`.
+                // It is read before the drain, so the drain has every frame
+                // queued ahead of it.
+                let closing = shutdown.load(Ordering::Acquire);
+                let mut stop_framed = false;
+                let framed = loop {
                     match cmd_rx.try_recv() {
                         Ok(IoCommand::WriteFrame { code, payload }) => {
-                            let writer = reader.get_mut();
-                            // Always-batched: only the PING heartbeat flushes; control
-                            // frames (subscribe / unsubscribe) coalesce until the next
-                            // ping, so a subscription burst leaves as fewer, larger
-                            // packets — the server-friendly behaviour the terminal uses.
-                            let result = if code == StreamMsgType::Ping {
-                                write_raw_frame(writer, code, &payload)
-                            } else {
-                                write_raw_frame_no_flush(writer, code, &payload)
-                            };
-                            if let Err(e) = result {
-                                // A steady-state write failure means the socket's
-                                // write side is broken. Reading on never recovers
-                                // the queued subscribe/command that just failed, so
-                                // escalate to reconnect immediately rather than
-                                // deferring to the next read timeout. Mirror the
-                                // disconnect-and-break shape the read-error and
-                                // EOF branches use.
-                                let (reason, cause) =
-                                    client_drop(DisconnectCause::WriteFailed(io_error_kind(&e)));
-                                tracing::warn!(error = %e, cause = ?cause, "frame write failed; treating socket as broken and reconnecting");
-                                if producer
-                                    .try_publish(|slot| {
-                                        slot.event = FpssEventInternal::Control(
-                                            StreamControl::Disconnected { reason, cause },
-                                        );
-                                    })
-                                    .is_err()
-                                {
-                                    dropped.fetch_add(1, Ordering::Relaxed);
-                                    tracing::warn!(
-                                        target: "thetadatadx::fpss::io_loop",
-                                        "ring full while publishing Disconnected (write error); dropped",
-                                    );
-                                }
-                                authenticated.store(false, Ordering::Release);
-                                break 'inner (reason, cause);
-                            }
-                        }
-                        Ok(IoCommand::Shutdown) => {
-                            let stop_payload = protocol::build_stop_payload();
-                            let writer = reader.get_mut();
-                            // Best-effort STOP: we're about to tear down the
-                            // socket anyway, so write failure here is not
-                            // actionable. But silent failure masks half-closed
-                            // sockets and kernel buffer exhaustion -- surface
-                            // the error so operators can diagnose kernel-side
-                            // issues from logs rather than from stream
-                            // truncation alone.
-                            if let Err(e) =
-                                write_raw_frame(writer, StreamMsgType::Stop, &stop_payload)
+                            if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload)
                             {
-                                tracing::warn!(
-                                    error = %e,
-                                    "failed to send STOP frame on shutdown"
-                                );
+                                break Err(e);
                             }
-                            tracing::debug!("sent STOP, I/O thread exiting");
-                            shutdown.store(true, Ordering::Release);
-                            break;
                         }
-                        Err(std_mpsc::TryRecvError::Empty) => break,
-                        Err(std_mpsc::TryRecvError::Disconnected) => {
-                            tracing::debug!("command channel disconnected, I/O thread exiting");
+                        Err(std_mpsc::TryRecvError::Empty) if !closing => break Ok(()),
+                        Ok(IoCommand::Shutdown) | Err(_) => {
+                            tracing::debug!("sending STOP, I/O thread exiting");
                             shutdown.store(true, Ordering::Release);
-                            break;
+                            stop_framed = true;
+                            break write_raw_frame_no_flush(
+                                &mut outbound,
+                                StreamMsgType::Stop,
+                                &protocol::build_stop_payload(),
+                            );
                         }
                     }
+                };
+                if let Err(e) = framed.and_then(|()| send_all(reader.get_mut(), &mut outbound)) {
+                    if shutdown.load(Ordering::Relaxed) {
+                        // Best-effort STOP: the socket is about to be torn
+                        // down anyway, so a failure is not actionable. Log it
+                        // all the same, since silence would mask a half-closed
+                        // socket or a full kernel buffer.
+                        tracing::warn!(error = %e, "failed to send STOP frame on shutdown");
+                        break 'session;
+                    }
+                    // A steady-state write failure means the socket's
+                    // write side is broken. Reading on never recovers
+                    // the queued subscribe/command that just failed, so
+                    // escalate to reconnect immediately rather than
+                    // deferring to the next read timeout. Mirror the
+                    // disconnect-and-break shape the read-error and
+                    // EOF branches use.
+                    let (reason, cause) =
+                        client_drop(DisconnectCause::WriteFailed(io_error_kind(&e)));
+                    tracing::warn!(error = %e, cause = ?cause, "frame write failed; treating socket as broken and reconnecting");
+                    if producer
+                        .try_publish(|slot| {
+                            slot.event = FpssEventInternal::Control(StreamControl::Disconnected {
+                                reason,
+                                cause,
+                            });
+                        })
+                        .is_err()
+                    {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(
+                            target: "thetadatadx::fpss::io_loop",
+                            "ring full while publishing Disconnected (write error); dropped",
+                        );
+                    }
+                    authenticated.store(false, Ordering::Release);
+                    break 'inner (reason, cause);
+                }
+                if stop_framed {
+                    break 'session;
                 }
             }
         }; // end inner read loop (yields the session's reason + cause)
@@ -1264,6 +1438,14 @@ where
         // If shutdown was requested (explicit or channel disconnect), exit entirely.
         if shutdown.load(Ordering::Relaxed) {
             break 'session;
+        }
+
+        {
+            let mut pending = pending_subs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            stream_down.store(true, Ordering::Relaxed);
+            collect_waiting(&mut pending, &mut waiting);
         }
 
         // --- Reconnection decision ---
@@ -1483,30 +1665,29 @@ where
         // fresh peer as a meaningless inbound burst, and stale
         // subscribe frames would duplicate the paced replay below
         // (the subscription sets are the source of truth for replay).
-        // `Shutdown` is the one command that must survive the drain.
+        // `Shutdown` must survive the drain.
         if drain_stale_queued_writes(&cmd_rx, &shutdown) {
             break 'session;
         }
 
         // --- Attempt new TLS connection and re-authenticate ---
-        // Pin the most recent host that survived the stable window,
-        // then walk the remaining hosts in declared order. Cold connects
-        // and unstable sessions use pure declared order.
+        // Try the most recent host that survived the stable window first,
+        // or the one after a host that took the connection but not the login,
+        // then the hosts after it. Cold connects and unstable sessions start
+        // at the first declared host.
         let new_stream = {
-            let ordered_hosts = connection::order_hosts(&hosts, last_known_good_host);
+            let ordered_hosts = connection::order_hosts(&hosts, next_host.or(last_known_good_host));
             let ordered: Vec<(&str, u16)> = ordered_hosts
                 .iter()
                 .map(|(host, port)| (host.as_str(), *port))
                 .collect();
-            // The write timeout shares the read timeout's budget: both
-            // bound a single unacknowledged transport operation during the
-            // reconnect window, so the re-auth write cannot wedge the I/O
-            // thread against a peer that has stopped draining its socket.
+            // Bounded, so the re-auth write cannot wedge the I/O thread
+            // against a peer that has stopped draining its socket.
             connection::connect_to_servers(
                 &ordered,
                 connect_timeout,
-                read_timeout,
-                read_timeout,
+                step_timeout,
+                step_timeout,
                 keepalive,
                 &shutdown,
             )
@@ -1548,6 +1729,7 @@ where
         if let Err(e) = write_raw_frame(&mut new_stream, StreamMsgType::Credentials, &cred_payload)
         {
             tracing::warn!(error = %e, "failed to send credentials on reconnect");
+            next_host = host_after(&hosts, &new_addr);
             // Reader is still the dead pre-drop stream here; carry the
             // class so the next cycle keeps its floor + budget.
             pending_drop = Some(disconnect);
@@ -1564,12 +1746,13 @@ where
         let login_result = match wait_for_login(
             &mut new_stream,
             &mut reconnect_pending_control,
-            read_timeout,
+            step_timeout,
             Some(&shutdown),
         ) {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e, "login failed on reconnect");
+                next_host = host_after(&hosts, &new_addr);
                 // Reader is still the dead pre-drop stream here; carry the
                 // class so the next cycle keeps its floor + budget.
                 pending_drop = Some(disconnect);
@@ -1646,6 +1829,7 @@ where
                 // budget reflect the most recent server signal instead of
                 // a stale read's generic TimedOut.
                 pending_drop = Some(rejection);
+                next_host = host_after(&hosts, &new_addr);
                 continue 'session;
             }
         };
@@ -1657,6 +1841,7 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = new_addr.clone();
         current_host = host_index(&hosts, &new_addr);
+        next_host = None;
 
         // Set the short I/O read timeout on the new stream so the io
         // loop can drain commands between reads. Matches the
@@ -1724,9 +1909,11 @@ where
         // I/O (holding it during writes would stall concurrent
         // subscribe/unsubscribe calls). A new session invalidates every
         // previously allocated `req_id`, so prior-session correlations can
-        // never be answered. This snapshot+clear is serialized against every
-        // identity mutation, which each hold `pending_subs` across their tracked
-        // set change AND their wire send (`track_inflight_subscribe` /
+        // never be answered; a caller waiting on one moves to `waiting`, to
+        // be answered from the replay. This snapshot+clear is serialized
+        // against every identity mutation, which each hold `pending_subs`
+        // across their tracked set change AND their wire send
+        // (`track_inflight_subscribe` /
         // `send_then_untrack_on_unsubscribe`): a subscribe either completes
         // (tracked and its frame enqueued) or rolls back entirely before this
         // replay observes it, so this replay can never snapshot a half-applied
@@ -1750,7 +1937,7 @@ where
                 for (refs, _) in subs.values_mut() {
                     *refs = 1;
                 }
-                subs.clone()
+                in_subscribe_order(&subs)
             };
             let full_subs_snapshot = {
                 let mut full = active_full_subs
@@ -1759,7 +1946,7 @@ where
                 for (refs, _) in full.values_mut() {
                     *refs = 1;
                 }
-                full.clone()
+                in_subscribe_order(&full)
             };
             // Discard every command still queued from BEFORE this snapshot,
             // under the same held `pending_subs` lock. A subscribe/unsubscribe
@@ -1767,7 +1954,7 @@ where
             // under `pending_subs` (`track_inflight_subscribe` /
             // `send_then_untrack_on_unsubscribe`), so any frame drained here had
             // its effect captured in the snapshots above and will be re-driven
-            // by the paced replay from the tracked set (the source of truth).
+            // by the paced replay (the tracked set is the source of truth).
             // Leaving such a frame for the post-replay drain would duplicate the
             // replay AND — its correlation cleared just below — leave that
             // duplicate live-but-uncorrelated on the wire, so a rejection of the
@@ -1777,7 +1964,8 @@ where
             // after this snapshot, is absent from it, and is correctly
             // written-and-correlated by the post-replay drain instead.
             drain_stale_queued_writes(&cmd_rx, &shutdown);
-            pending.clear();
+            collect_waiting(&mut pending, &mut waiting);
+            stream_down.store(false, Ordering::Relaxed);
             (subs_snapshot, full_subs_snapshot)
         };
         if shutdown.load(Ordering::Relaxed) {
@@ -1786,7 +1974,8 @@ where
 
         let mut pacer = ReplayPacer::new(replay_burst_size, replay_pace_ms);
         let writer = reader.get_mut();
-        for ((kind, contract), (_refs, snapshot_gen)) in &subs_snapshot {
+        outbound.clear();
+        for ((kind, contract), snapshot_gen) in &subs_snapshot {
             // Allocate a fresh req_id per re-subscribe so the server's
             // `ReqResponse` events on the reconnected session carry
             // correlatable ids — `-1` is indistinguishable from a
@@ -1800,21 +1989,12 @@ where
                 }
             };
             let code = kind.subscribe_code();
-            // A replay write failure means the freshly reconnected socket is
-            // already broken; continuing would leave this contract silently
-            // unsubscribed until the next disconnect. Re-enter the reconnect
-            // loop instead so recovery is driven the same way every other
-            // mid-replay I/O failure is, rather than swallowed in a warning.
-            if let Err(e) = write_raw_frame_no_flush(writer, code, &payload) {
-                tracing::warn!(error = %e, contract = %contract, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
-                // The session is not live (`authenticated` was never set
-                // for this reconnect); carry the class so the next cycle
-                // re-enters reconnect on the right ladder instead of
-                // reading the broken socket and downgrading to a generic
-                // TimedOut.
-                pending_drop = Some(disconnect);
-                continue 'session;
+            if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
+                tracing::warn!(error = %e, contract = %contract, req_id, "skipping re-subscribe; it does not fit a frame");
+                continue;
             }
+            let identity = super::protocol::PendingSub::Contract(*kind, contract.clone());
+            let answered = waiting.remove(&identity).unwrap_or_default();
             track_replay_correlation_if_tracked(
                 &pending_subs,
                 &active_subs,
@@ -1822,10 +2002,11 @@ where
                 contract,
                 *snapshot_gen,
                 req_id,
-                super::protocol::PendingSub::Contract(*kind, contract.clone()),
+                identity,
+                answered,
             );
             tracing::debug!(kind = ?kind, contract = %contract, req_id, "re-subscribed on auto-reconnect");
-            if let Err(e) = pacer.frame_written(writer, &shutdown) {
+            if let Err(e) = pacer.frame_written(writer, &mut outbound, &shutdown) {
                 tracing::warn!(error = %e, "re-subscribe burst flush failed; treating socket as broken and reconnecting");
                 pending_drop = Some(disconnect);
                 continue 'session;
@@ -1834,15 +2015,16 @@ where
                 break 'session;
             }
         }
-        for ((kind, sec_type), (_refs, snapshot_gen)) in &full_subs_snapshot {
+        for ((kind, sec_type), snapshot_gen) in &full_subs_snapshot {
             let req_id = super::wire_req_id(next_req_id.fetch_add(1, Ordering::Relaxed));
             let payload = protocol::build_full_type_subscribe_payload(req_id, *sec_type);
             let code = kind.subscribe_code();
-            if let Err(e) = write_raw_frame_no_flush(writer, code, &payload) {
-                tracing::warn!(error = %e, sec_type = ?sec_type, req_id, "re-subscribe write failed; treating socket as broken and reconnecting");
-                pending_drop = Some(disconnect);
-                continue 'session;
+            if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
+                tracing::warn!(error = %e, sec_type = ?sec_type, req_id, "skipping re-subscribe; it does not fit a frame");
+                continue;
             }
+            let identity = super::protocol::PendingSub::Full(*kind, *sec_type);
+            let answered = waiting.remove(&identity).unwrap_or_default();
             track_replay_correlation_if_tracked(
                 &pending_subs,
                 &active_full_subs,
@@ -1850,10 +2032,11 @@ where
                 sec_type,
                 *snapshot_gen,
                 req_id,
-                super::protocol::PendingSub::Full(*kind, *sec_type),
+                identity,
+                answered,
             );
             tracing::debug!(kind = ?kind, sec_type = ?sec_type, req_id, "re-subscribed full-type on auto-reconnect");
-            if let Err(e) = pacer.frame_written(writer, &shutdown) {
+            if let Err(e) = pacer.frame_written(writer, &mut outbound, &shutdown) {
                 tracing::warn!(error = %e, "re-subscribe burst flush failed; treating socket as broken and reconnecting");
                 pending_drop = Some(disconnect);
                 continue 'session;
@@ -1862,55 +2045,30 @@ where
                 break 'session;
             }
         }
-        if !subs_snapshot.is_empty() || !full_subs_snapshot.is_empty() {
-            // The trailing flush covers the final partial burst the pacer did
-            // not flush. A failure here means the socket broke after the last
-            // write, so escalate to reconnect rather than continuing onto a
-            // session whose replay never reached the server.
-            if let Err(e) = writer.flush() {
-                tracing::warn!(error = %e, "re-subscribe batch flush failed; treating socket as broken and reconnecting");
-                pending_drop = Some(disconnect);
-                continue 'session;
-            }
-        }
+        // A caller still waiting had its subscription removed meanwhile, so
+        // the replay sent nothing the server would answer.
+        waiting.clear();
 
         // Drain any commands that queued up during reconnection (subscribe, ping, etc.)
         // and send them over the new connection.
         loop {
             match cmd_rx.try_recv() {
                 Ok(IoCommand::WriteFrame { code, payload }) => {
-                    let writer = reader.get_mut();
-                    // Always-batched: only the PING heartbeat flushes; queued control
-                    // frames coalesce until the next ping.
-                    let result = if code == StreamMsgType::Ping {
-                        write_raw_frame(writer, code, &payload)
-                    } else {
-                        write_raw_frame_no_flush(writer, code, &payload)
-                    };
-                    if let Err(e) = result {
-                        // The freshly reconnected socket is already broken if
-                        // the queued-command drain cannot write. Re-enter the
-                        // reconnect loop so recovery is driven the same way the
-                        // re-subscribe replay above handles a mid-flush
-                        // failure, rather than running a session whose queued
-                        // command never reached the server. `authenticated`
-                        // is still `false` here (it is set live only after
-                        // this drain succeeds), so the broken socket never
-                        // looks live.
-                        tracing::warn!(error = %e, "queued-frame write failed on reconnect; treating socket as broken and reconnecting");
-                        pending_drop = Some(disconnect);
-                        continue 'session;
+                    if let Err(e) = write_raw_frame_no_flush(&mut outbound, code, &payload) {
+                        tracing::warn!(error = %e, "dropping a queued command; it does not fit a frame");
                     }
                 }
                 Ok(IoCommand::Shutdown) => {
                     let stop_payload = protocol::build_stop_payload();
-                    let writer = reader.get_mut();
                     // Best-effort STOP on the reconnect-path queued
                     // command drain. Mirror the diagnostic treatment in
                     // the primary shutdown branch above: log the error so
                     // half-closed sockets and kernel buffer exhaustion
                     // are observable in traces.
-                    if let Err(e) = write_raw_frame(writer, StreamMsgType::Stop, &stop_payload) {
+                    if let Err(e) =
+                        write_raw_frame_no_flush(&mut outbound, StreamMsgType::Stop, &stop_payload)
+                            .and_then(|()| send_all(writer, &mut outbound))
+                    {
                         tracing::warn!(
                             error = %e,
                             "failed to send STOP frame on reconnect-path shutdown"
@@ -1927,21 +2085,30 @@ where
             }
         }
 
+        // The final partial burst, which the pacer did not flush, leaves with
+        // the queued frames. A failure here means the socket broke after the
+        // last write, so escalate to reconnect rather than continuing onto a
+        // session whose replay never reached the server.
+        if let Err(e) = send_all(writer, &mut outbound) {
+            tracing::warn!(error = %e, "re-subscribe batch flush failed; treating socket as broken and reconnecting");
+            pending_drop = Some(disconnect);
+            continue 'session;
+        }
+
         if shutdown.load(Ordering::Relaxed) {
             break 'session;
         }
 
         // Replay is proven on the fresh socket: re-subscribe and the
-        // queued-command drain both wrote without error (control frames
-        // flush on the next ping; a broken socket surfaces on the write). ONLY
-        // now is the session marked live and the success announced. Doing
-        // this here (rather than right after login) is the invariant that
-        // keeps a socket which accepted the login but broke on the next
-        // write from ever looking live: on any replay/drain failure above
-        // the code re-enters reconnect with `authenticated` still `false`,
-        // so `decode_frame` and the command path never treat the broken
-        // socket as authenticated, and no `LoginSuccess` / `Reconnected`
-        // is published for a session the replay disproved.
+        // queued-command drain were both flushed without error. ONLY now is
+        // the session marked live and the success announced. Doing this here
+        // (rather than right after login) is the invariant that keeps a
+        // socket which accepted the login but broke on the next write from
+        // ever looking live: on any replay/drain failure above the code
+        // re-enters reconnect with `authenticated` still `false`, so
+        // `decode_frame` and the command path never treat the broken socket
+        // as authenticated, and no `LoginSuccess` / `Reconnected` is
+        // published for a session the replay disproved.
         authenticated.store(true, Ordering::Release);
         // The handshake + replay just exchanged frames — feed the
         // staleness clock so `millis_since_last_event()` reflects the live
@@ -2000,6 +2167,19 @@ where
 
         // Continue 'session loop: the inner read/write loop will run on the new stream.
     } // end 'session loop
+
+    // Nobody reads the answers any more, so every caller still waiting for one
+    // is released. The command receiver goes first: a subscribe racing this end
+    // is then refused, and rolls its own entry back. During an outage a request
+    // is taken without that channel, so the outage ends here too.
+    drop(cmd_rx);
+    {
+        let mut pending = pending_subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stream_down.store(false, Ordering::Relaxed);
+        pending.clear();
+    }
 
     // Dropping the producer at scope exit stores the shutdown sequence
     // on the ring. The caller's consumer loop (`StreamingClient::next_event`
@@ -2094,16 +2274,17 @@ fn unix_nanos_now() -> u64 {
 /// grows.
 fn sleep_until_or_shutdown(delay: Duration, shutdown: &AtomicBool) {
     const SLICE: Duration = Duration::from_millis(100);
-    let deadline = Instant::now() + delay;
+    // `None` when `delay` runs past the clock's range: wait until shutdown.
+    let deadline = Instant::now().checked_add(delay);
     loop {
         if shutdown.load(Ordering::Relaxed) {
             return;
         }
-        let now = Instant::now();
-        if now >= deadline {
+        let remaining = deadline.map_or(SLICE, |d| d.saturating_duration_since(Instant::now()));
+        if remaining.is_zero() {
             return;
         }
-        thread::sleep(SLICE.min(deadline - now));
+        thread::sleep(SLICE.min(remaining));
     }
 }
 
@@ -2159,10 +2340,9 @@ fn replay_pause(pace: Duration) -> Duration {
 
 /// Burst accounting for the post-reconnect subscription replay.
 ///
-/// Counts frames written via [`ReplayPacer::frame_written`]; when a
-/// burst fills, flushes the writer and pauses for a jittered
-/// [`replay_pause`] (shutdown-responsive). The final partial burst is
-/// flushed by the caller's tail flush.
+/// Counts frames gathered via [`ReplayPacer::frame_written`]; when a
+/// burst fills, sends it and pauses for a jittered [`replay_pause`]
+/// (shutdown-responsive). The caller sends the final partial burst.
 struct ReplayPacer {
     burst_size: u32,
     pace: Duration,
@@ -2181,22 +2361,23 @@ impl ReplayPacer {
         }
     }
 
-    /// Account one written frame; on a full burst, flush + pause.
+    /// Account one gathered frame; on a full burst, send `frames` + pause.
     ///
-    /// Returns `Err` if the burst flush fails: a failed flush means the
+    /// Returns `Err` if the send fails, which means the
     /// reconnected socket is broken, so the caller re-enters the reconnect
     /// loop rather than pacing out a replay the server never received.
     fn frame_written<W: Write>(
         &mut self,
         writer: &mut W,
+        frames: &mut Vec<u8>,
         shutdown: &AtomicBool,
-    ) -> std::io::Result<()> {
+    ) -> Result<(), Error> {
         self.written_in_burst += 1;
         if self.written_in_burst < self.burst_size {
             return Ok(());
         }
         self.written_in_burst = 0;
-        writer.flush()?;
+        send_all(writer, frames)?;
         if !self.pace.is_zero() {
             sleep_until_or_shutdown(replay_pause(self.pace), shutdown);
         }
@@ -2320,6 +2501,17 @@ fn is_read_timeout(e: &Error) -> bool {
         Error::Io(io_err) => super::framing::is_transient_read(io_err),
         _ => false,
     }
+}
+
+/// Send the gathered `frames` in one write and empty the buffer; nothing when
+/// there are none.
+fn send_all<W: Write>(writer: &mut W, frames: &mut Vec<u8>) -> Result<(), Error> {
+    if !frames.is_empty() {
+        writer.write_all(frames)?;
+        writer.flush()?;
+        frames.clear();
+    }
+    Ok(())
 }
 
 /// The I/O error kind a failed write reports to the user.
@@ -3256,6 +3448,23 @@ mod tests {
         );
     }
 
+    /// After a failed login the next host is tried first, and the walk goes on
+    /// from there past one that is down, so every host gets its turn.
+    #[test]
+    fn a_failed_login_moves_on_to_the_next_host() {
+        let hosts = ["a", "down", "c", "d"].map(|host| (host.to_string(), 1));
+        let mut first = None;
+        let logins: Vec<_> = (0..4)
+            .map(|_| {
+                let order = connection::order_hosts(&hosts, first);
+                let (host, _) = order.iter().find(|(host, _)| host != "down").unwrap();
+                first = host_after(&hosts, &format!("{host}:1"));
+                host.clone()
+            })
+            .collect();
+        assert_eq!(logins, ["a", "c", "d", "a"]);
+    }
+
     /// A stop raised while a `Custom` policy is still deciding must end the
     /// wait within one slice, with no reconnect, even though the decision
     /// has not arrived: the TypeScript policy's decision needs the very
@@ -3337,13 +3546,16 @@ mod tests {
         // 25-frame tail left for the caller's final flush.
         let mut pacer = ReplayPacer::new(50, 20);
         let start = Instant::now();
+        let mut frames = Vec::new();
         for _ in 0..125 {
+            frames.push(0);
             pacer
-                .frame_written(&mut writer, &shutdown)
+                .frame_written(&mut writer, &mut frames, &shutdown)
                 .expect("counting writer never fails to flush");
         }
         let elapsed = start.elapsed();
         assert_eq!(writer.flushes, 2, "one flush per completed burst");
+        assert_eq!(frames.len(), 25, "the tail is left for the caller to send");
         // Two pauses jittered across [16 ms, 24 ms] each.
         assert!(
             elapsed >= Duration::from_millis(30),
@@ -3375,9 +3587,11 @@ mod tests {
         let mut writer = CountingWriter { flushes: 0 };
         let mut pacer = ReplayPacer::new(0, 0);
         let start = Instant::now();
+        let mut frames = Vec::new();
         for _ in 0..8 {
+            frames.push(0);
             pacer
-                .frame_written(&mut writer, &shutdown)
+                .frame_written(&mut writer, &mut frames, &shutdown)
                 .expect("counting writer never fails to flush");
         }
         assert_eq!(writer.flushes, 8, "burst size 0 must clamp to 1");
@@ -3567,7 +3781,7 @@ mod tests {
         let rejected = Contract::stock("AAAA");
         let accepted = Contract::stock("BBBB");
 
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([
             ((SubscriptionKind::Trade, rejected.clone()), (1, 1)),
             ((SubscriptionKind::Trade, accepted.clone()), (1, 1)),
         ])));
@@ -3577,14 +3791,22 @@ mod tests {
         pending_subs.lock().unwrap().insert(
             10,
             PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, rejected.clone()),
+                sub: Some(PendingSub::Contract(
+                    SubscriptionKind::Trade,
+                    rejected.clone(),
+                )),
+                answered: Vec::new(),
                 recorded_at: std::time::Instant::now(),
             },
         );
         pending_subs.lock().unwrap().insert(
             11,
             PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, accepted.clone()),
+                sub: Some(PendingSub::Contract(
+                    SubscriptionKind::Trade,
+                    accepted.clone(),
+                )),
+                answered: Vec::new(),
                 recorded_at: std::time::Instant::now(),
             },
         );
@@ -3640,7 +3862,7 @@ mod tests {
         use std::collections::HashMap;
 
         let contract = Contract::stock("CCCC");
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 1),
         )])));
@@ -3671,7 +3893,7 @@ mod tests {
         use std::collections::HashMap;
 
         let active_subs: ActiveSubs = Arc::default();
-        let active_full_subs: ActiveFullSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_full_subs: ActiveFullSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, SecType::Option),
             (1, 1),
         )])));
@@ -3679,7 +3901,8 @@ mod tests {
         pending_subs.lock().unwrap().insert(
             7,
             PendingSubEntry {
-                sub: PendingSub::Full(SubscriptionKind::Trade, SecType::Option),
+                sub: Some(PendingSub::Full(SubscriptionKind::Trade, SecType::Option)),
+                answered: Vec::new(),
                 recorded_at: std::time::Instant::now(),
             },
         );
@@ -3717,6 +3940,7 @@ mod tests {
         use std::collections::HashMap;
 
         let contract = Contract::stock("AAPL");
+        let key = (SubscriptionKind::Trade, contract.clone());
         let active_subs: ActiveSubs = Arc::default();
         let pending_subs: PendingSubs = Arc::new(Mutex::new(HashMap::new()));
 
@@ -3727,13 +3951,14 @@ mod tests {
             contract.clone(),
             1,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || Ok(()),
         )
         .expect("send succeeds");
         {
             let subs = active_subs.lock().unwrap();
             assert_eq!(subs.len(), 1, "one tracked entry");
-            assert_eq!(subs[0].0, 1, "at one reference");
+            assert_eq!(subs[&key].0, 1, "at one reference");
         }
         assert!(
             pending_subs.lock().unwrap().contains_key(&1),
@@ -3748,13 +3973,14 @@ mod tests {
             contract.clone(),
             2,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || Ok(()),
         )
         .expect("duplicate send succeeds");
         {
             let subs = active_subs.lock().unwrap();
             assert_eq!(subs.len(), 1, "still one entry after a duplicate");
-            assert_eq!(subs[0].0, 2, "duplicate adds a second reference");
+            assert_eq!(subs[&key].0, 2, "duplicate adds a second reference");
         }
         assert_eq!(
             pending_subs.lock().unwrap().len(),
@@ -3771,6 +3997,7 @@ mod tests {
             contract.clone(),
             3,
             PendingSub::Contract(SubscriptionKind::Trade, contract.clone()),
+            &mut None,
             || {
                 Err(crate::error::Error::Stream {
                     kind: crate::error::StreamErrorKind::Disconnected,
@@ -3781,7 +4008,7 @@ mod tests {
         .expect_err("send fails");
         {
             let subs = active_subs.lock().unwrap();
-            assert_eq!(subs[0].0, 2, "a failed send rolls its reference back");
+            assert_eq!(subs[&key].0, 2, "a failed send rolls its reference back");
         }
         let pending = pending_subs.lock().unwrap();
         assert!(
@@ -3808,7 +4035,7 @@ mod tests {
 
         let gone = Contract::stock("AAPL");
         let kept = Contract::stock("MSFT");
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([
             ((SubscriptionKind::Trade, gone.clone()), (1, 1)),
             ((SubscriptionKind::Trade, kept.clone()), (1, 1)),
         ])));
@@ -3816,14 +4043,16 @@ mod tests {
         pending_subs.lock().unwrap().insert(
             1,
             PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, gone.clone()),
+                sub: Some(PendingSub::Contract(SubscriptionKind::Trade, gone.clone())),
+                answered: Vec::new(),
                 recorded_at: std::time::Instant::now(),
             },
         );
         pending_subs.lock().unwrap().insert(
             2,
             PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, kept.clone()),
+                sub: Some(PendingSub::Contract(SubscriptionKind::Trade, kept.clone())),
+                answered: Vec::new(),
                 recorded_at: std::time::Instant::now(),
             },
         );
@@ -3834,7 +4063,9 @@ mod tests {
             SubscriptionKind::Trade,
             &gone,
             &PendingSub::Contract(SubscriptionKind::Trade, gone.clone()),
-            || Ok(()),
+            0,
+            &mut None,
+            || Ok(true),
         )
         .expect("unsubscribe send succeeds");
 
@@ -3854,13 +4085,15 @@ mod tests {
             assert!(
                 !pending
                     .values()
-                    .any(|e| e.sub == PendingSub::Contract(SubscriptionKind::Trade, gone.clone())),
+                    .any(|e| e.sub
+                        == Some(PendingSub::Contract(SubscriptionKind::Trade, gone.clone()))),
                 "the unsubscribed identity's correlation must be evicted"
             );
             assert!(
                 pending
                     .values()
-                    .any(|e| e.sub == PendingSub::Contract(SubscriptionKind::Trade, kept.clone())),
+                    .any(|e| e.sub
+                        == Some(PendingSub::Contract(SubscriptionKind::Trade, kept.clone()))),
                 "another identity's correlation must survive"
             );
         }
@@ -3873,6 +4106,8 @@ mod tests {
             SubscriptionKind::Trade,
             &kept,
             &PendingSub::Contract(SubscriptionKind::Trade, kept.clone()),
+            0,
+            &mut None,
             || {
                 Err(crate::error::Error::Stream {
                     kind: crate::error::StreamErrorKind::Disconnected,
@@ -3885,6 +4120,233 @@ mod tests {
         assert!(
             active_subs.lock().unwrap().keys().any(|(_, c)| *c == kept),
             "a failed unsubscribe send must leave the identity tracked"
+        );
+    }
+
+    /// The server's answer to a request a caller waits for goes to that caller
+    /// alone, never to the stream, where a local server would forward it as a
+    /// second answer. An unsubscribe leaves a subscribe's caller waiting, and
+    /// the subscribe's answer then settles nothing in the tracked set, so its
+    /// refusal cannot drop a later subscribe of the same contract. An answer
+    /// nobody waits for stays on the stream. Every caller still waiting when the
+    /// connection drops is answered from the replayed subscribe.
+    #[test]
+    fn an_answer_goes_to_the_caller_waiting_for_it() {
+        use super::super::protocol::{PendingSub, SubscriptionKind::Trade};
+        use tokio::sync::oneshot;
+
+        let aapl = Contract::stock("AAPL");
+        let identity = PendingSub::Contract(Trade, aapl.clone());
+        let active_subs: ActiveSubs = Arc::default();
+        let active_full_subs: ActiveFullSubs = Arc::default();
+        let pending_subs: PendingSubs = Arc::default();
+        let subscribe = |req_id, answered: &mut Option<_>| {
+            track_inflight_subscribe(
+                &pending_subs,
+                &active_subs,
+                Trade,
+                aapl.clone(),
+                req_id,
+                identity.clone(),
+                answered,
+                || Ok(()),
+            )
+            .expect("subscribe send succeeds");
+        };
+        let answer = |req_id, result| {
+            apply_req_response(
+                req_id,
+                result,
+                &pending_subs,
+                &active_subs,
+                &active_full_subs,
+            )
+        };
+
+        let (first, mut first_answer) = oneshot::channel();
+        subscribe(1, &mut Some(first));
+        let (removal, mut removal_answer) = oneshot::channel();
+        send_then_untrack_on_unsubscribe(
+            &pending_subs,
+            &active_subs,
+            Trade,
+            &aapl,
+            &identity,
+            2,
+            &mut Some(removal),
+            || Ok(true),
+        )
+        .expect("unsubscribe send succeeds");
+        subscribe(3, &mut None);
+
+        assert!(answer(1, StreamResponseType::MaxStreamsReached));
+        assert_eq!(
+            first_answer.try_recv(),
+            Ok(StreamResponseType::MaxStreamsReached)
+        );
+        assert!(
+            active_subs
+                .lock()
+                .unwrap()
+                .contains_key(&(Trade, aapl.clone())),
+            "the refused subscribe was unsubscribed; the later one stays"
+        );
+        assert!(answer(2, StreamResponseType::Subscribed));
+        assert_eq!(
+            removal_answer.try_recv(),
+            Ok(StreamResponseType::Subscribed)
+        );
+        assert!(!answer(3, StreamResponseType::Subscribed));
+
+        // Two callers of one subscription and one of an unsubscribe are
+        // unanswered as the connection drops: nothing answers the last any
+        // more, and the subscribe that restores the other answers both.
+        let callers = [4, 5].map(|req_id| {
+            let (answered, caller) = oneshot::channel();
+            subscribe(req_id, &mut Some(answered));
+            caller
+        });
+        let (removal, mut removal_answer) = oneshot::channel();
+        pending_subs.lock().unwrap().insert(
+            7,
+            PendingSubEntry {
+                sub: None,
+                answered: vec![removal],
+                recorded_at: Instant::now(),
+            },
+        );
+        let mut waiting = HashMap::new();
+        collect_waiting(&mut pending_subs.lock().unwrap(), &mut waiting);
+        assert_eq!(
+            removal_answer.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+        let (_refs, generation) = active_subs.lock().unwrap()[&(Trade, aapl.clone())];
+        track_replay_correlation_if_tracked(
+            &pending_subs,
+            &active_subs,
+            Trade,
+            &aapl,
+            generation,
+            6,
+            identity.clone(),
+            waiting.remove(&identity).unwrap_or_default(),
+        );
+        assert!(answer(6, StreamResponseType::Subscribed));
+        for mut caller in callers {
+            assert_eq!(caller.try_recv(), Ok(StreamResponseType::Subscribed));
+        }
+    }
+
+    /// From a drop on, requests are taken without a connection, and the caller
+    /// of an unsubscribe the drop left unanswered stops waiting at once, before
+    /// the policy decides on a reconnect. When the I/O thread then ends for
+    /// good, here as the policy gives up, requests need a connection again, and
+    /// a subscribe's caller still waiting sees its answer channel close,
+    /// although the client keeps the registry the caller waited in.
+    #[test]
+    fn a_drop_settles_the_waiting_callers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let socket = std::net::TcpStream::connect(addr).expect("connect loopback");
+        drop(listener);
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let tls = rustls::ClientConnection::new(
+            Arc::new(tls),
+            "localhost".try_into().expect("a valid server name"),
+        )
+        .expect("client connection");
+
+        let subscribe = protocol::PendingSub::Contract(
+            protocol::SubscriptionKind::Trade,
+            Contract::stock("AAPL"),
+        );
+        let pending_subs: PendingSubs = Arc::default();
+        let [mut answer, removal_answer] =
+            [(1, Some(subscribe)), (2, None)].map(|(req_id, sub)| {
+                let (answered, answer) = tokio::sync::oneshot::channel();
+                pending_subs.lock().unwrap().insert(
+                    req_id,
+                    PendingSubEntry {
+                        sub,
+                        answered: vec![answered],
+                        recorded_at: Instant::now(),
+                    },
+                );
+                answer
+            });
+        let stream_down: Arc<AtomicBool> = Arc::default();
+        let decided = Arc::new(Mutex::new((removal_answer, None)));
+        let policy = {
+            let (stream_down, decided) = (Arc::clone(&stream_down), Arc::clone(&decided));
+            ReconnectPolicy::Custom(Arc::new(move |_, _| {
+                let (removal_answer, seen) = &mut *decided.lock().unwrap();
+                *seen = Some((
+                    stream_down.load(Ordering::Relaxed),
+                    removal_answer.try_recv(),
+                ));
+                None
+            }))
+        };
+        let (_cmd_tx, cmd_rx) = std_mpsc::sync_channel(1);
+        let (producer, _poller) = build_poller_producer(
+            64,
+            Arc::new(RingCursors::new()),
+            AdaptiveWaitStrategy::low_latency(),
+        );
+        io_loop(IoLoopArgs {
+            stream: rustls::StreamOwned::new(tls, socket),
+            cmd_rx,
+            producer,
+            ring_size: 64,
+            shutdown: Arc::default(),
+            authenticated: Arc::new(AtomicBool::new(true)),
+            reconnects_exhausted: Arc::default(),
+            permissions: String::new(),
+            pending_control: Vec::new(),
+            policy,
+            wait_ms: 1,
+            wait_max_ms: 1,
+            wait_rate_limited_ms: 1,
+            wait_server_restart_ms: 1,
+            jitter: JitterMode::None,
+            replay_burst_size: 50,
+            replay_pace_ms: 0,
+            creds: Credentials::new("user@example.com", "pw"),
+            hosts: Vec::new(),
+            active_subs: Arc::default(),
+            active_full_subs: Arc::default(),
+            pending_subs: Arc::clone(&pending_subs),
+            stream_down: Arc::clone(&stream_down),
+            dropped: Arc::default(),
+            connect_timeout: Duration::from_secs(1),
+            read_timeout: Duration::from_secs(1),
+            io_read_slice: Duration::from_millis(50),
+            keepalive: connection::TcpKeepaliveSpec {
+                idle: Duration::from_secs(5),
+                interval: Duration::from_secs(2),
+                retries: 2,
+            },
+            last_event_at_ns: Arc::default(),
+            connected_addr: Arc::default(),
+            next_req_id: Arc::default(),
+            io_faulted: Arc::default(),
+        });
+
+        assert_eq!(
+            decided.lock().unwrap().1,
+            Some((true, Err(tokio::sync::oneshot::error::TryRecvError::Closed)))
+        );
+        assert!(!stream_down.load(Ordering::Relaxed));
+        assert_eq!(
+            answer.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
     }
 
@@ -3910,7 +4372,7 @@ mod tests {
         let sub = PendingSub::Contract(SubscriptionKind::Trade, contract.clone());
 
         // Same instance (generation 7 at snapshot, still 7): correlation recorded.
-        let active_subs: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_subs: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 7),
         )])));
@@ -3923,6 +4385,7 @@ mod tests {
             7,
             5,
             sub.clone(),
+            Vec::new(),
         );
         assert!(
             pending_subs.lock().unwrap().contains_key(&5),
@@ -3932,6 +4395,7 @@ mod tests {
         // Unsubscribed (entry gone): skipped.
         let active_gone: ActiveSubs = Arc::default();
         let pending_gone: PendingSubs = Arc::new(Mutex::new(HashMap::new()));
+        let (answered, mut answer) = tokio::sync::oneshot::channel();
         track_replay_correlation_if_tracked(
             &pending_gone,
             &active_gone,
@@ -3940,16 +4404,22 @@ mod tests {
             7,
             6,
             sub.clone(),
+            vec![answered],
         );
         assert!(
             pending_gone.lock().unwrap().is_empty(),
             "an unsubscribed identity records no stale replay correlation"
         );
+        assert_eq!(
+            answer.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed),
+            "nothing is left to answer the caller of its subscribe"
+        );
 
         // Unsubscribed then re-subscribed: same identity, NEW generation (9 != 7).
         // The stale replay correlation must be skipped so a later rejection of
         // req_id 6 cannot dec_active the fresh instance.
-        let active_resub: ActiveSubs = Arc::new(Mutex::new(IndexMap::from([(
+        let active_resub: ActiveSubs = Arc::new(Mutex::new(HashMap::from([(
             (SubscriptionKind::Trade, contract.clone()),
             (1, 9),
         )])));
@@ -3962,6 +4432,7 @@ mod tests {
             7,
             6,
             sub,
+            Vec::new(),
         );
         assert!(
             pending_resub.lock().unwrap().is_empty(),
@@ -4017,7 +4488,9 @@ mod tests {
         assert!(shutdown.load(Ordering::Relaxed));
     }
 
-    /// A correlation older than the TTL is swept; a fresh one survives.
+    /// A correlation older than the TTL is swept, that of an unsubscribe even
+    /// while its caller waits, since ThetaData leaves some unanswered. A tracked
+    /// subscribe somebody waits on survives, and a fresh one.
     ///
     /// This bounds the registry against a server that suppresses a
     /// `REQ_RESPONSE` (or answers with the uncorrelated `-1` sentinel a
@@ -4025,39 +4498,42 @@ mod tests {
     /// never reconnects.
     #[test]
     fn stale_pending_correlations_are_evicted_by_ttl() {
-        use super::super::protocol::{PendingSub, SubscriptionKind};
-        use std::collections::HashMap;
-
-        let mut map: HashMap<i32, PendingSubEntry> = HashMap::new();
-        // An entry recorded one tick past the TTL is unmatchable and must go.
-        map.insert(
-            1,
-            PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, Contract::stock("OLD")),
-                recorded_at: std::time::Instant::now()
-                    - PENDING_SUB_TTL
-                    - std::time::Duration::from_secs(1),
-            },
+        let fresh = Instant::now();
+        let stale = fresh - PENDING_SUB_TTL - Duration::from_secs(1);
+        let tracked = || {
+            Some(protocol::PendingSub::Contract(
+                protocol::SubscriptionKind::Trade,
+                Contract::stock("AAPL"),
+            ))
+        };
+        let ((waited_on, _answer), (unsubscribe, _never)) = (
+            tokio::sync::oneshot::channel(),
+            tokio::sync::oneshot::channel(),
         );
-        // A just-recorded entry is still awaiting its response and must stay.
-        map.insert(
-            2,
-            PendingSubEntry {
-                sub: PendingSub::Contract(SubscriptionKind::Trade, Contract::stock("NEW")),
-                recorded_at: std::time::Instant::now(),
-            },
-        );
+        let (abandoned, _) = tokio::sync::oneshot::channel();
+        let mut map: HashMap<i32, PendingSubEntry> = [
+            (1, stale, tracked(), vec![]),
+            (2, fresh, tracked(), vec![]),
+            (3, stale, tracked(), vec![waited_on]),
+            (4, stale, tracked(), vec![abandoned]),
+            (5, stale, None, vec![unsubscribe]),
+        ]
+        .into_iter()
+        .map(|(req_id, recorded_at, sub, answered)| {
+            let entry = PendingSubEntry {
+                sub,
+                answered,
+                recorded_at,
+            };
+            (req_id, entry)
+        })
+        .collect();
 
         evict_stale_pending(&mut map);
 
-        assert!(
-            !map.contains_key(&1),
-            "a correlation past its TTL must be evicted"
-        );
-        assert!(
-            map.contains_key(&2),
-            "a fresh correlation must survive eviction"
-        );
+        let mut kept: Vec<_> = map.into_keys().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [2, 3]);
     }
 
     /// Source guard for the reconnect path. Once the new login succeeds, the
@@ -4155,8 +4631,8 @@ mod tests {
         // pending-marked. `break 'session` (shutdown) sites are exempt.
         let continue_sites = region.matches("continue 'session;").count();
         assert!(
-            continue_sites >= 5,
-            "expected the five replay/drain failure escalations; found {continue_sites}"
+            continue_sites >= 3,
+            "expected the three replay/drain failure escalations; found {continue_sites}"
         );
         let pending_marks = region.matches("pending_drop = Some(disconnect);").count();
         assert_eq!(

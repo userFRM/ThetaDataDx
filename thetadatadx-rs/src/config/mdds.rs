@@ -243,12 +243,11 @@ pub struct MarketDataConfig {
     /// channel pool and of the request semaphore that admits requests
     /// onto it, resolved at connect time.
     ///
-    /// `None` (default) sizes the pool to the account's subscription
-    /// tier from the auth response — the tier's base allowance (Free 1 /
-    /// Value 2 / Standard 4 / Pro 8). `Some(n)` uses `n` verbatim with
-    /// no client-side cap: the allowance is enforced server-side, so an
-    /// account boosted above its base tier (e.g. 32 concurrent) sets
-    /// `Some(32)` and actually runs 32 wide. Requests past the server's
+    /// `None` (default) sizes the pool to the account's allowance from the
+    /// auth response: its subscription tier's (Free 1 / Value 2 / Standard 4 /
+    /// Pro 8) plus any additional requests it carries. `Some(n)` uses `n`
+    /// verbatim with no client-side cap: the allowance is enforced
+    /// server-side. Requests past the server's
     /// allowance are rejected as `ResourceExhausted` and retried with
     /// backoff before surfacing an error. Validation floors an explicit
     /// `0` to `1`.
@@ -315,8 +314,7 @@ impl MarketDataConfig {
             bulk_fetch: BulkFetchPolicy::Off,
             // None = the full `max_concurrent_requests` budget.
             shard_concurrency: None,
-            // None = size the pool to the account's subscription tier at
-            // connect time; boosted accounts set an explicit value.
+            // None = size the pool to the account's allowance at connect time.
             max_concurrent_requests: None,
         }
     }

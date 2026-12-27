@@ -58,7 +58,7 @@ fn batch_to_ipc(batch: &arrow_array::RecordBatch) -> napi::Result<Vec<u8>> {
     // Seed from an estimate keyed on the row COUNT, so the IPC body is written
     // without re-growing the Vec from empty. Sizing from
     // `get_array_memory_size()` would seed from the builder's preallocated
-    // column capacity (now batch-size-wide), so a one-row linger-flushed batch
+    // column capacity (up to batch-size-wide), so a one-row linger-flushed batch
     // would over-allocate by orders of magnitude; `estimated_ipc_len` keys on
     // the used rows instead. The same estimate is used in the FFI encoder.
     let mut buf: Vec<u8> =

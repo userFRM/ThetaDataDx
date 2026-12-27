@@ -749,11 +749,11 @@ thetadatadx::__enums! { ts_string_enums {} }
 
 // ── Tick row objects, expanded from the core tick table ──
 //
-// `#[napi(object)]` structs for every tick type plus `{tick}_to_class_vec`
-// factories and the Arrow IPC functions. These back every market-data
-// endpoint return so `index.d.ts` surfaces concrete `Tick[]` types instead of
-// `any`. `BigInt` carries their 64-bit fields and those of the streaming event
-// classes below.
+// `#[napi(object)]` structs for every tick type, which the Arrow IPC functions
+// read, and the conversion of the core rows to the same objects. These back
+// every market-data endpoint return so `index.d.ts` surfaces concrete `Tick[]`
+// types instead of `any`. `BigInt` carries their 64-bit fields and those of
+// the streaming event classes below.
 
 use napi::bindgen_prelude::BigInt;
 
@@ -988,7 +988,7 @@ pub(crate) const STREAMING_CALLBACK_BATCH: usize = 1_024;
 /// before the consumer is made to wait.
 ///
 /// This queue is the second buffer on the delivery path. The first is the
-/// streaming event ring (the `streamingRingSize` setting, 131072 slots by
+/// streaming event ring (the `streamingRingSize` setting, 524288 slots by
 /// default), drained by the consumer thread; the consumer hands the drained
 /// events to the callback queue here, and the registered JS function runs
 /// later on the Node main thread. A bound is required for the `Blocking` call mode to
@@ -1003,9 +1003,9 @@ pub(crate) const STREAMING_CALLBACK_BATCH: usize = 1_024;
 ///
 /// The consumer hands over a partial array only while the queue is empty
 /// (see `batched_delivery`), so every queued array but the oldest is full and
-/// the queue holds about half the default ring size in events: a healthy
-/// callback has ample headroom before the consumer ever waits, while a wedged
-/// callback can pin at most about 65,536 in-flight events.
+/// the queue holds about 65,536 events: a healthy callback has ample headroom
+/// before the consumer ever waits, while a wedged callback can pin at most
+/// that many in-flight events.
 pub(crate) const STREAMING_CALLBACK_QUEUE_DEPTH: usize = 65_536 / STREAMING_CALLBACK_BATCH;
 
 /// `ThreadsafeFunction` that owns a JS callback reference and routes
@@ -2206,13 +2206,24 @@ mod coded_field_tests {
 
     use std::sync::Arc;
 
+    use napi::bindgen_prelude::Either4;
     use thetadatadx::config::ReconnectPolicy;
     use thetadatadx::fpss::protocol::Contract;
     use thetadatadx::fpss::{StreamData, StreamEvent};
     use thetadatadx::{CalendarStatus, ImpliedVolSource, SecType};
 
     use crate::stream_events::BufferedEvent;
-    use crate::{Config, buffered_event_to_typed, fpss_event_to_buffered, ticks};
+    use crate::ticks::Row;
+    use crate::{Config, buffered_event_to_typed, fpss_event_to_buffered};
+
+    fn row_text(row: &impl Row, key: &str) -> String {
+        let cells = row.cells();
+        let at = cells.keys.iter().position(|name| *name == key).unwrap();
+        match &cells.values[at] {
+            Either4::D(text) => text.clone(),
+            _ => panic!("{key} is not a string"),
+        }
+    }
 
     /// TypeScript's name for `code`, read from the object that carries it. A
     /// config setting is a name in TypeScript, so it is set by the core's
@@ -2276,8 +2287,7 @@ mod coded_field_tests {
                     strike: 0.0,
                     right: 'C',
                 };
-                let rows = ticks::greeks_third_order_ticks_to_class_vec(&[row]);
-                rows[0].implied_vol_source.clone().unwrap()
+                row_text(&row, "impliedVolSource")
             }
             "calendar_status" => {
                 let row = thetadatadx::CalendarDay {
@@ -2286,7 +2296,7 @@ mod coded_field_tests {
                     close_time: 0,
                     status: CalendarStatus::from_code(code).unwrap(),
                 };
-                ticks::calendar_days_to_class_vec(&[row])[0].status.clone()
+                row_text(&row, "status")
             }
             "wait_mode" => {
                 let config = config();

@@ -29,6 +29,10 @@ path = "src/main.rs"
 thetadatadx = { package = "thetadatadx-rs", path = "../../thetadatadx-rs", features = ["config-file", "__internal"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 axum = { version = "0.8.9", features = ["ws"] }
+# `SinkExt` writes a burst of WebSocket messages with one flush, and
+# `FuturesUnordered` waits on the answers to a client's requests. Already in
+# the tree through axum.
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 tokio = { version = "1.52.1", features = ["full"] }
 sonic-rs = "0.5.8"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -49,7 +53,7 @@ tracing-appender = "0.2.4"
 # Wall-clock timestamp for the `--log-format legacy` bracketed line shape.
 # Already in-tree as a transitive dependency of tracing-appender; declared
 # directly because the legacy event formatter calls it.
-time = "0.3"
+time = { version = "0.3", features = ["macros", "parsing"] }
 # `serde_urlencoded` parses the raw query string inside the custom
 # `BoundedQuery` extractor. It's already in-tree as an axum transitive
 # dep; the direct dependency here keeps the extractor self-contained

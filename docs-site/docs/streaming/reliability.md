@@ -7,7 +7,7 @@ description: Automatic reconnect policy and the counters that tell you a stream 
 
 ## Automatic reconnection
 
-A dropped streaming connection recovers by itself: the client reconnects with exponential backoff and jitter, re-subscribes everything you had installed (paced in bursts so a recovering server is not flooded), and reports progress through `reconnecting` / `reconnected` [events](/streaming/events). Rate-limited drops honor the server's cooldown in full; a session that runs cleanly for the stable window earns its full retry budget back.
+A dropped streaming connection recovers by itself: the client reconnects with exponential backoff and jitter, re-subscribes everything you had installed (paced in bursts so a recovering server is not flooded), and reports progress through `reconnecting` / `reconnected` [events](/streaming/events). You can subscribe and unsubscribe meanwhile: the change takes effect once the connection is back. Rate-limited drops honor the server's cooldown in full; a session that runs cleanly for the stable window earns its full retry budget back.
 
 If recovery stops (budget exhausted, a permanent disconnect reason, or a `manual` policy), a terminal `reconnects_exhausted` event fires with the reason and attempt count:
 
@@ -89,7 +89,7 @@ Incoming events are buffered between the connection and your callback. If your c
 | `last_connected_addr()` | The live server `host:port`, following the session across reconnects. |
 | `panic_count()` | Callback panics or binding-contained exceptions counted by the delivery boundary. In TypeScript, JavaScript exceptions follow Node's normal exception handling; fix callback failures, they cost events. |
 
-Every accessor exists on all four bindings under the language's naming convention (`ringOccupancy()` in TypeScript, `ring_occupancy()` elsewhere). The buffer capacity is configurable via `streaming_ring_size`; keep the callback fast and capacity rarely matters.
+Every accessor exists on all four bindings under the language's naming convention (`ringOccupancy()` in TypeScript, `ring_occupancy()` elsewhere). The buffer holds 524,288 events by default. If `dropped_event_count()` rises, make the callback do less, or raise `streaming_ring_size` when only bursts overflow it. The buffer counts events, not trades: each trade brings its contract's `ohlcvc` bar as an event of its own, and a full-trade stream sends quotes around it as well.
 
 ## Idle CPU and the consumer wait mode
 

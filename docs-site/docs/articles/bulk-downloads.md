@@ -31,9 +31,9 @@ A single large request does not have to be one stream. The SDK splits a multi-da
 
 A single day is never split by time. Rows arrive in the order ThetaData received them, their millisecond timestamps can occasionally step back a few milliseconds in that order, and quotes carry no sequence number, so a piece cut at a time boundary would put a row that arrived late ahead of rows that arrived before it, and nothing in the rows could put it back. Bars have a second reason: each bar builds up from the start of the requested window, so a piece starting mid-day would return different bars. A one-day option chain is split by contract instead, ticks and bars alike. A chain over every expiration first lists the day's contracts in one small request, then fetches each expiration as its own request, calls and puts separately. A chain with a single expiration splits into calls and puts, and so does a trade chain, which is too sparse for one request per expiration to pay. Either way, every contract's rows cover the whole window, exactly as one request returns them. Any other one-day pull, such as one contract or one stock, stays a single request. An OHLC chain over every expiration, and a Greeks chain over every expiration at an interval under a minute, are ones the server refuses as a single request, and the SDK returns that same error rather than working around it.
 
-The number of pieces running at once is the request-pool size, which defaults to your account's allowance: the SDK sizes the pool to your subscription tier at connect time (Free 1 / Value 2 / Standard 4 / Pro 8), and setting `max_concurrent_requests` overrides that with no client-side cap, because the server enforces the real allowance. See [Concurrent Requests](/articles/concurrent-requests).
+The number of pieces running at once is the request-pool size, which defaults to your account's allowance: the SDK sizes the pool at connect time to your subscription tier's (Free 1 / Value 2 / Standard 4 / Pro 8) plus any additional requests your account carries, and setting `max_concurrent_requests` overrides that with no client-side cap, because the server enforces the real allowance. See [Concurrent Requests](/articles/concurrent-requests).
 
-On Pro, one big query runs eight pieces at once; a boosted account with `max_concurrent_requests = 32` runs 32. How much that shortens the wall clock depends on how much of the fan-out the server actually runs in parallel under current conditions. It scales down cleanly too: four at once on Standard, two on Value, one on Free.
+On Pro, one big query runs eight pieces at once; an account that carries 24 additional requests runs 32. How much that shortens the wall clock depends on how much of the fan-out the server actually runs in parallel under current conditions. It scales down cleanly too: four at once on Standard, two on Value, one on Free.
 
 Sharding is opt-in. Which ways a request can be split depends on what the server accepts, and a change on the server side could break a split before the SDK catches up, so every query is one request until you turn it on:
 
@@ -144,7 +144,7 @@ In pandas, pass `kind="stable"` to `sort_values`.
 | Field | Default | What it does |
 |---|---|---|
 | `bulk_fetch` | `"off"` | `"auto"` splits large pulls across the request pool; `"off"` runs one request in server order. |
-| `max_concurrent_requests` | your tier | Concurrent-request pool size. Defaults to your subscription tier's allowance; set it to a boosted allowance to go wider (the server enforces the real limit). |
+| `max_concurrent_requests` | your allowance | Concurrent-request pool size. Defaults to your account's allowance: its subscription tier's plus any additional requests it carries (the server enforces the real limit). |
 | `shard_concurrency` | full pool | Caps pieces per pull. Lower to share concurrency with other requests. |
 | `stream_window_size_kb` | `8192` | Per-stream HTTP/2 flow-control window, in KB. |
 | `connection_window_size_kb` | `16384` | Whole-connection flow-control window, in KB. |

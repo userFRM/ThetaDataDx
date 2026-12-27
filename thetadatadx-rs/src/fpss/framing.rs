@@ -129,8 +129,12 @@ fn read_header_with_timeout<R: Read>(
                 // under the stall clock, re-armed on every byte of forward
                 // progress; only `stall_timeout` of total silence is fatal.
                 let now = Instant::now();
-                let deadline = *stall_deadline.get_or_insert(now + stall_timeout);
-                if now >= deadline {
+                if stall_deadline.is_none() {
+                    // `None` when the timeout runs past the clock's range:
+                    // no deadline.
+                    stall_deadline = now.checked_add(stall_timeout);
+                }
+                if stall_deadline.is_some_and(|deadline| now >= deadline) {
                     // `Timeout`, not `ProtocolError`: nothing about the
                     // frame was wrong, the peer simply stopped sending
                     // inside the caller's deadline. The I/O loop reads
@@ -196,8 +200,12 @@ fn read_exact_payload_with_timeout<R: Read>(
                 // forward progress; only `stall_timeout` of total silence
                 // is fatal — the terminal's per-`read()` socket-timeout.
                 let now = Instant::now();
-                let deadline = *stall_deadline.get_or_insert(now + stall_timeout);
-                if now >= deadline {
+                if stall_deadline.is_none() {
+                    // `None` when the timeout runs past the clock's range:
+                    // no deadline.
+                    stall_deadline = now.checked_add(stall_timeout);
+                }
+                if stall_deadline.is_some_and(|deadline| now >= deadline) {
                     // `Timeout` for the same reason as the header path:
                     // the frame is intact, the peer went silent.
                     return Err(crate::error::Error::Stream {
@@ -294,6 +302,10 @@ pub fn read_frame_into<R: Read>(
     }
 }
 
+/// The code of the server's notice that it dropped packets for this
+/// connection, with their number as its payload.
+const DROP_MARKER: u8 = 55;
+
 /// Takes the per-stall read timeout from the caller instead of the
 /// parity-reference `READ_TIMEOUT_MS` default. The I/O loop threads the
 /// user-supplied [`crate::config::StreamingConfig::timeout_ms`] through this
@@ -333,11 +345,18 @@ pub fn read_frame_into_with_stall_timeout<R: Read>(
     // matches the terminal — the FIT decoder tolerates codes it does not
     // recognize) so a shutting-down I/O loop re-checks shutdown + liveness
     // between skips instead of spinning here; the caller reads again.
-    tracing::debug!(
-        code = code_byte,
-        payload_len,
-        "skipping unknown FPSS message code"
-    );
+    if let (DROP_MARKER, Ok(packets)) = (code_byte, <[u8; 4]>::try_from(buf.as_slice())) {
+        tracing::warn!(
+            packets = i32::from_be_bytes(packets),
+            "the streaming server dropped packets because this connection reads too slowly"
+        );
+    } else {
+        tracing::debug!(
+            code = code_byte,
+            payload_len,
+            "skipping unknown FPSS message code"
+        );
+    }
     Ok(FrameRead::SkippedUnknown)
 }
 
@@ -360,11 +379,9 @@ pub fn write_raw_frame<W: Write>(
 
 /// Write a frame from raw parts without flushing.
 ///
-/// Use this when batching multiple writes. Caller is responsible for
-/// flushing at the appropriate time (e.g., after PING frames only).
-///
-/// Flushes only on ping frames, letting `BufWriter` batch other writes
-/// for better throughput.
+/// Use this to gather several frames in a buffer; the caller sends and flushes
+/// the buffer once the last of them is in. The TLS stream itself buffers
+/// nothing: every write to it is a record and a send of its own.
 /// # Errors
 ///
 /// Returns an error on network, authentication, or parsing failure.
