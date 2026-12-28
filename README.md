@@ -228,7 +228,7 @@ int main() {
 
 ```toml
 [dependencies]
-thetadatadx-rs = "0.11.0"
+thetadatadx-rs = "0.12.0"
 ```
 
 ```rust

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
 ### Changed
 
 - **Streaming buffers are larger, because each trade now brings its bar.** `streaming_ring_size` defaults to 524,288 events instead of 131,072, about 35 MB more for each streaming client, and the local server keeps up to 262,144 messages for its WebSocket client instead of 4,096, so at a busy market open it can use about 160 MB when its client reads slowly. A smaller `streaming_ring_size`, `THETADATADX_WS_CLIENT_CAPACITY`, or `ring_size` in a `config.toml` copied from an earlier default stays in force: remove or raise it to receive every event of a burst. A callback or WebSocket client that is always slower than the feed now falls further behind before events are dropped, so set a smaller size if you prefer recent data to complete data. Your callback runs once more for every trade, so watch `dropped_event_count()` if it was close to falling behind. Stopping a stream still delivers the events it holds first, however long the callback needs for them, so with a slow callback it can take up to four times as long as before: about 52 seconds for a full buffer and a callback of 100 microseconds. In TypeScript, a stop called inside the callback drops those events, as before. Timers and all other code in the same process, including a stop called outside the callback, wait until the callback has caught up, which can now take about three times as long: set a smaller `setStreamingRingSize` if that matters. If the callback itself stops the stream, closing the client now waits up to 20 seconds for the callback to finish instead of 5.
@@ -54,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The local server's `option/snapshot/trade` has the terminal's columns.** It wrote five columns ThetaData does not send for this route (`ext_condition1` to `ext_condition4` and `exchange`), always empty, and put the contract ahead of the timestamp. It now writes the terminal's nine, timestamp first: a CSV reader that goes by position must be changed.
 - **`format=json` on the local server follows the age of the account, as the terminal's does.** ThetaData still answers accounts created before 31 October 2025 with one array per column, but the local server sent every account the newer shape, so a client written for the terminal could not read it. Ask for `json_new` or `json_legacy` to choose the shape yourself.
 - **The local server answers 503 when ThetaData cannot be reached and 504 when it does not answer in time.** Both were 500, which clients that retry on a temporary failure do not retry.
+
+### Security
+
+- **`serde_json` is updated to 1.0.157.** It fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, which affect the version the 0.11.0 binaries were built with. The SDK parses JSON with it only in ThetaData's answer to the login, which arrives over TLS.
 
 ## [0.11.0] - 2026-12-01
 
@@ -686,7 +692,8 @@ The SDK ships under per-language package names: `thetadatadx-rs` (crates.io), `t
 - The streaming login wipes the account password from memory the moment the login frame is sent, so the cleartext password is not retained in released heap or a buffered protocol frame after authentication, on the first connect and every reconnect.
 - Authentication errors carry only the HTTP status and never the upstream response body, the auth client does not follow redirects, and session UUIDs are redacted from `Debug` output.
 
-[Unreleased]: https://github.com/userFRM/ThetaDataDx/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/userFRM/ThetaDataDx/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/userFRM/ThetaDataDx/releases/tag/v0.12.0
 [0.11.0]: https://github.com/userFRM/ThetaDataDx/releases/tag/v0.11.0
 [0.10.0]: https://github.com/userFRM/ThetaDataDx/releases/tag/v0.10.0
 [0.9.0]: https://github.com/userFRM/ThetaDataDx/releases/tag/v0.9.0
